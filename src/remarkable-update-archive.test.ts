@@ -31,7 +31,7 @@ function archive(): Map<string, Uint8Array> {
 function editedMarkdown(): string {
 	const document: RemarkableDocumentModel = {
 		id: DOC_ID,
-		title: "Edited title",
+		title: "Original",
 		pages: [{
 			id: PAGE_ID,
 			elements: [
@@ -49,7 +49,7 @@ test("edited Markdown updates page text while preserving unrelated archive files
 	const updated = await updateArchiveFromMarkdown(editedMarkdown(), source);
 
 	assert.equal(updated.docId, DOC_ID);
-	assert.equal(updated.title, "Edited title");
+	assert.equal(updated.title, "Original");
 	assert.deepEqual(updated.changedPageIds, [PAGE_ID]);
 	assert.deepEqual(updated.files.get("preserved.bin"), new Uint8Array([1, 2, 3]));
 	assert.deepEqual(source.get(`${DOC_ID}/${PAGE_ID}.rm`), originalPage);
@@ -62,10 +62,7 @@ test("edited Markdown updates page text while preserving unrelated archive files
 		{ type: "text", text: "Edited on Obsidian", style: "heading" },
 		{ type: "text", text: "New task", style: "checkbox" },
 	]);
-	assert.equal(
-		JSON.parse(new TextDecoder().decode(updated.files.get(`${DOC_ID}.metadata`)!)).visibleName,
-		"Edited title"
-	);
+	assert.equal(updated.files.get(`${DOC_ID}.metadata`), source.get(`${DOC_ID}.metadata`));
 });
 
 test("archive updates reject unsupported Markdown before changing files", async () => {
@@ -107,5 +104,17 @@ test("archive updates reject page structure changes", async () => {
 	await assert.rejects(
 		() => updateArchiveFromMarkdown(markdown, archive()),
 		/Adding, removing, or reordering/
+	);
+});
+
+test("archive updates reject title changes until cloud renames are supported", async () => {
+	const markdown = editedMarkdown().replace(
+		'remarkable-title: "Original"',
+		'remarkable-title: "Renamed"'
+	);
+
+	await assert.rejects(
+		() => updateArchiveFromMarkdown(markdown, archive()),
+		/Renaming reMarkable documents/
 	);
 });

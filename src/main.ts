@@ -50,6 +50,12 @@ export default class RemarkableSyncPlugin extends Plugin {
 		});
 
 		this.addCommand({
+			id: "upload-active-markdown",
+			name: "Upload active Markdown edits to reMarkable",
+			callback: () => this.uploadActiveMarkdown(),
+		});
+
+		this.addCommand({
 			id: "check-status",
 			name: "Check sync status",
 			callback: () => this.refreshAuthStatus(),
@@ -301,6 +307,54 @@ export default class RemarkableSyncPlugin extends Plugin {
 				await this.saveSettings();
 			}
 			new Notice(`reMarkable sync failed: ${message}`, 10000);
+		} finally {
+			this.isSyncing = false;
+			this.setRibbonSpinning(false);
+			this.updateStatusBar();
+		}
+	}
+
+	async uploadActiveMarkdown(): Promise<void> {
+		if (this.isSyncing) {
+			new Notice("reMarkable sync is already running.");
+			return;
+		}
+		if (!this.settings.enableMarkdownUpload) {
+			new Notice("Enable experimental Markdown uploads in reMarkable Sync settings first.");
+			return;
+		}
+		if (!this.settings.isAuthenticated) {
+			new Notice("Please authenticate with reMarkable first. Open plugin settings.");
+			return;
+		}
+		const activeFile = this.app.workspace.getActiveFile();
+		if (!activeFile || activeFile.extension !== "md") {
+			new Notice("Open a Markdown note imported from reMarkable before uploading.");
+			return;
+		}
+
+		this.isSyncing = true;
+		this.setRibbonSpinning(true);
+		this.updateStatusBar("uploading...");
+		try {
+			const manager = await SyncManager.create(
+				"",
+				this.settings.subfolder,
+				this.getVaultFileOps()
+			);
+			const results = await manager.uploadLocalMarkdownChanges(
+				this.client,
+				activeFile.path
+			);
+			if (results.errors.length > 0) {
+				new Notice(`reMarkable upload blocked: ${results.errors[0]}`, 15000);
+			} else if (results.uploaded.length > 0) {
+				new Notice("reMarkable: Uploaded edits from the active note.");
+			} else {
+				new Notice("reMarkable: The active note has no supported text changes.");
+			}
+		} catch (error) {
+			new Notice(`reMarkable upload failed: ${(error as Error).message}`, 15000);
 		} finally {
 			this.isSyncing = false;
 			this.setRibbonSpinning(false);

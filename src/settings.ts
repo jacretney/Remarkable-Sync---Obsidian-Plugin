@@ -10,6 +10,7 @@ export interface RemarkableSyncSettings {
 	lastSyncTime: string;
 	isAuthenticated: boolean;
 	writeSyncLog: boolean;
+	enableMarkdownUpload: boolean;
 }
 
 export const DEFAULT_SETTINGS: RemarkableSyncSettings = {
@@ -20,6 +21,7 @@ export const DEFAULT_SETTINGS: RemarkableSyncSettings = {
 	lastSyncTime: "",
 	isAuthenticated: false,
 	writeSyncLog: true,
+	enableMarkdownUpload: false,
 };
 
 export class RemarkableSyncSettingTab extends PluginSettingTab {
@@ -147,6 +149,20 @@ export class RemarkableSyncSettingTab extends PluginSettingTab {
 					.setValue(this.plugin.settings.outputFormat)
 					.onChange(async (value) => {
 						this.plugin.settings.outputFormat = value as "pdf" | "markdown";
+						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(containerEl)
+			.setName("Allow Markdown uploads")
+			.setDesc(
+				"Experimental. Enables the explicit upload command for edited Markdown notes. Uploads are never part of automatic sync and are rejected if the reMarkable copy also changed."
+			)
+			.addToggle((toggle) =>
+				toggle
+					.setValue(this.plugin.settings.enableMarkdownUpload)
+					.onChange(async (value) => {
+						this.plugin.settings.enableMarkdownUpload = value;
 						await this.plugin.saveSettings();
 					})
 			);

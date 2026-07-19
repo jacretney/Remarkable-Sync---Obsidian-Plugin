@@ -246,7 +246,7 @@ test("uploadDocument writes changed blobs and atomically advances the root", asy
 	assert.deepEqual(result.changedFiles, [fixture.pageName]);
 	assert.equal(fixture.puts.length, 3, "content, document index, and root index uploaded");
 	assert.equal(fixture.puts[0].filename, fixture.pageName);
-	assert.match(fixture.puts[0].xGoogHash, /^crc32c=[A-Za-z0-9+/]{8}$/);
+	assert.match(fixture.puts[0].xGoogHash, /^crc32c=[A-Za-z0-9+/]{6}==$/);
 	assert.equal(fixture.puts[1].filename, `${DOC_UUID}.docSchema`);
 	assert.equal(fixture.puts[2].filename, "root.docSchema");
 

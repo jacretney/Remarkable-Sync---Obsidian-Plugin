@@ -26,6 +26,11 @@ export async function updateArchiveFromMarkdown(
 	const document = parsed.model;
 	const converter = new DocumentConverter(document.id, files);
 	const content = await converter.parse();
+	if (document.title !== content.name) {
+		throw new Error(
+			"Renaming reMarkable documents from Markdown is not supported yet; restore the remarkable-title property before uploading."
+		);
+	}
 	const remotePageIds = content.pages.map(({ pageId }) => pageId);
 	const markdownPageIds = document.pages.map(({ id }) => id);
 	if (!sameIds(remotePageIds, markdownPageIds)) {
@@ -53,7 +58,6 @@ export async function updateArchiveFromMarkdown(
 		}
 	}
 
-	updateVisibleName(updatedFiles, document.title);
 	return {
 		docId: document.id,
 		title: document.title,
@@ -74,20 +78,6 @@ function findPageFile(
 		if (name.endsWith(`${pageId}.rm`)) return name;
 	}
 	return null;
-}
-
-function updateVisibleName(files: Map<string, Uint8Array>, title: string): void {
-	for (const [name, data] of files) {
-		if (!name.endsWith(".metadata")) continue;
-		try {
-			const metadata = JSON.parse(new TextDecoder().decode(data));
-			metadata.visibleName = title;
-			files.set(name, new TextEncoder().encode(JSON.stringify(metadata)));
-		} catch {
-			throw new Error(`Could not update document metadata file ${name}.`);
-		}
-		return;
-	}
 }
 
 function elementsEqual(

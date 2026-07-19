@@ -18,6 +18,7 @@ import {
 	type DocumentOutputFormat,
 } from "./document-import-strategy";
 import { SYNC_LOG_FILENAME, SYNC_LOG_MAX_BYTES } from "./constants";
+import { updateArchiveFromMarkdown } from "./remarkable/update-archive-from-markdown";
 
 // --- Sync state ---
 
@@ -33,6 +34,12 @@ export interface SyncedDocInfo {
 	outputFormat?: "pdf" | "markdown";
 	/** User preference that selected the output strategy. */
 	outputPreference?: DocumentOutputFormat;
+	/** Last successful cloud write, retained so its previous immutable index remains recoverable. */
+	lastUpload?: {
+		previousEntryHash: string;
+		newEntryHash: string;
+		uploadedAt: string;
+	};
 }
 
 export class SyncState {
@@ -104,6 +111,12 @@ export interface SyncResults {
 	durationMs: number;
 	/** Vault-relative path of the log file written for this run, if any. */
 	logPath: string | null;
+}
+
+export interface LocalUploadResults {
+	uploaded: string[];
+	skipped: string[];
+	errors: string[];
 }
 
 export type ProgressCallback = (message: string) => void;
@@ -415,6 +428,73 @@ export class SyncManager {
 			}
 		}
 		return result;
+	}
+
+	async uploadLocalMarkdownChanges(
+		client: RemarkableCloudClient,
+		onlyPath?: string
+	): Promise<LocalUploadResults> {
+		const results: LocalUploadResults = { uploaded: [], skipped: [], errors: [] };
+		const documents = await client.listDocuments();
+		const remoteById = new Map(documents.map((document) => [document.id, document]));
+
+		for (const [docId, synced] of Object.entries(this.state.syncedDocs)) {
+			if (synced.outputFormat !== "markdown" || !synced.path.endsWith(".md")) continue;
+			if (onlyPath && synced.path !== onlyPath) continue;
+			const localPath = joinPath(this.vaultPath, synced.path);
+			const markdown = await this.fileOps.readFile(localPath);
+			if (markdown === null) continue;
+			const localHash = simpleHash(new TextEncoder().encode(markdown));
+			if (localHash === synced.hash) {
+				results.skipped.push(synced.path);
+				continue;
+			}
+
+			const remote = remoteById.get(docId);
+			if (!remote || remote.isTrashed) {
+				results.errors.push(`${synced.path}: remote document is unavailable`);
+				continue;
+			}
+			if (!synced.entryHash || remote.entryHash !== synced.entryHash) {
+				results.errors.push(
+					`${synced.path}: conflict — the reMarkable document also changed; sync from reMarkable before uploading`
+				);
+				continue;
+			}
+
+			try {
+				const archive = await client.downloadDocument(docId);
+				const updated = await updateArchiveFromMarkdown(markdown, archive);
+				if (updated.changedPageIds.length === 0) {
+					synced.hash = localHash;
+					synced.syncedAt = new Date().toISOString();
+					await this.state.save(this.stateFile, this.fileOps);
+					results.skipped.push(synced.path);
+					continue;
+				}
+				const previousEntryHash = synced.entryHash;
+				const upload = await client.uploadDocument(
+					docId,
+					updated.files,
+					synced.entryHash
+				);
+				synced.hash = localHash;
+				synced.entryHash = upload.newEntryHash;
+				const uploadedAt = new Date().toISOString();
+				synced.syncedAt = uploadedAt;
+				synced.lastUpload = {
+					previousEntryHash,
+					newEntryHash: upload.newEntryHash,
+					uploadedAt,
+				};
+				await this.state.save(this.stateFile, this.fileOps);
+				results.uploaded.push(synced.path);
+			} catch (error) {
+				results.errors.push(`${synced.path}: ${(error as Error).message}`);
+			}
+		}
+
+		return results;
 	}
 
 	get lastSyncTime(): string | null {
