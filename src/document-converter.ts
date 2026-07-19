@@ -8,7 +8,8 @@
  */
 
 import { PDFDocument } from "pdf-lib";
-import { parseRmFile, type Page } from "./rm-parser";
+import { decodeRemarkablePage } from "./remarkable/decode-page";
+import { toRenderPage, type Page } from "./remarkable/to-render-page";
 import {
 	renderPageToPdf,
 	renderNotebookToPdf,
@@ -96,10 +97,8 @@ export class DocumentConverter {
 
 			if (pageInfo.rmData) {
 				try {
-					const page = parseRmFile(new Uint8Array(pageInfo.rmData).buffer.slice(
-						pageInfo.rmData.byteOffset,
-						pageInfo.rmData.byteOffset + pageInfo.rmData.byteLength
-					));
+					const model = decodeRemarkablePage(pageInfo.rmData);
+					const page = toRenderPage(model);
 					page.pageId = pageInfo.pageId;
 
 					// Extend the page height when stroke OR typed-text content

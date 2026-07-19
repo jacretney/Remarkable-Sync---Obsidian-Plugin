@@ -29,7 +29,8 @@ src/
   cloud-client.ts        # reMarkable Cloud API client (auth + sync v3 protocol)
   sync-manager.ts        # Sync orchestration, incremental state, sync logging
   document-converter.ts  # reMarkable archive -> PDF pipeline (pdf-lib)
-  rm-parser.ts           # Binary .rm v6 format parser (strokes + CRDT text), zero deps
+  rm-parser.ts           # Compatibility facade for .rm -> render-page consumers
+  remarkable/            # Lossless .rm model, binary decoders, render projection
   pdf-renderer.ts        # Page -> PDF rendering via pdf-lib (calibrated colors/widths)
   settings.ts            # Settings tab UI
   constants.ts           # Shared constants
@@ -73,7 +74,7 @@ tsconfig.json
 
 ## Rendering fidelity — handle with care
 
-`pdf-renderer.ts`, `rm-parser.ts`, and the coordinate/scale constants are
+`pdf-renderer.ts`, `remarkable/to-render-page.ts`, and the coordinate/scale constants are
 **calibrated against real reMarkable PDF exports** in `reference_sheets/`.
 Colors, pen widths, opacity, font sizes, and the coordinate mapping
 (`.rm` canvas `1404x1872`, center-origin X → `514pt`-wide PDF) are tuned to match
@@ -176,5 +177,5 @@ that is the explicit goal of your change.
 ## Useful references
 
 - reMarkable `.rm` v6 format and CRDT text decoding are implemented from scratch
-  in `rm-parser.ts` (inspired by the `rmscene` project — see `THIRD-PARTY-NOTICES`).
+  in `src/remarkable/` (inspired by the `rmscene` project — see `THIRD-PARTY-NOTICES`).
 - Obsidian plugin API: https://docs.obsidian.md/

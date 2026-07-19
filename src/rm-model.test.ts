@@ -4,7 +4,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { decodeRemarkablePage } from "./remarkable/decode-page";
 import { HEADER_LENGTH } from "./remarkable/format";
+import { toRenderPage } from "./remarkable/to-render-page";
 import { parseRmFile } from "./rm-parser";
+
+function findRmFixtures(directory: string): string[] {
+	return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+		const entryPath = path.join(directory, entry.name);
+		if (entry.isDirectory()) return findRmFixtures(entryPath);
+		return entry.isFile() && entry.name.endsWith(".rm") ? [entryPath] : [];
+	});
+}
 
 function concatenate(parts: Uint8Array[]): Uint8Array {
 	const length = parts.reduce((total, part) => total + part.byteLength, 0);
@@ -47,6 +56,24 @@ test("decoded block envelopes preserve every byte of a reference .rm file", () =
 	assert.equal(model.diagnostics.length, 0);
 	assert.ok(model.blocks.length > 0);
 	assert.deepEqual(reconstructed, source);
+});
+
+test("every reference .rm fixture decodes losslessly and projects successfully", () => {
+	const fixturePaths = findRmFixtures("reference_sheets");
+
+	assert.ok(fixturePaths.length > 0);
+	for (const fixturePath of fixturePaths) {
+		const source = new Uint8Array(fs.readFileSync(fixturePath));
+		const model = decodeRemarkablePage(source);
+		const reconstructed = concatenate([
+			model.header,
+			...model.blocks.map((block) => block.raw),
+		]);
+
+		assert.deepEqual(model.diagnostics, [], fixturePath);
+		assert.deepEqual(reconstructed, source, fixturePath);
+		assert.doesNotThrow(() => toRenderPage(model), fixturePath);
+	}
 });
 
 test("unknown blocks are retained with their header and payload", () => {
@@ -212,6 +239,28 @@ test("scene blocks decode into typed models without changing stroke projection",
 		),
 		530
 	);
+});
+
+test("render projection does not mutate the intermediary model", () => {
+	const fixturePath = path.join(
+		"reference_sheets",
+		"Layers",
+		"page_0_cf069a38-f7ae-4ed4-932d-7f0649dc28c0.rm"
+	);
+	const model = decodeRemarkablePage(
+		new Uint8Array(fs.readFileSync(fixturePath))
+	);
+	const line = model.blocks.find(
+		(block) => block.kind === "line-item" && block.decoded && block.stroke
+	);
+
+	assert.ok(line?.kind === "line-item" && line.decoded && line.stroke);
+	const originalPoint = { ...line.stroke.points[0] };
+	const firstProjection = toRenderPage(model);
+	const secondProjection = toRenderPage(model);
+
+	assert.deepEqual(line.stroke.points[0], originalPoint);
+	assert.deepEqual(secondProjection, firstProjection);
 });
 
 test("line-item blocks retain CRDT identity, deletions, and decoded stroke points", () => {

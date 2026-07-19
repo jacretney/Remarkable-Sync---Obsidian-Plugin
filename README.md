@@ -80,7 +80,8 @@ Ballpoint, Fineliner, Marker, Pencil, Mechanical Pencil, Calligraphy Pen, Paintb
 ```
 src/                          # TypeScript source code
   cloud-client.ts             # reMarkable Cloud API (sync15/v3 protocol)
-  rm-parser.ts                # v6 binary .rm format parser
+  rm-parser.ts                # Compatibility facade: binary .rm → render page
+  remarkable/                 # Lossless model, binary decoders, and render projection
   pdf-renderer.ts             # PDF generation via pdf-lib
   document-converter.ts       # reMarkable archive → PDF pipeline (pdf-lib)
   sync-manager.ts             # Sync orchestration with incremental state tracking
@@ -171,7 +172,7 @@ npx tsx re-render.ts                   # Re-render .rm files and compare output
 ### Architecture notes
 
 - **`FileOps` interface** abstracts file I/O so the same core code works in both Node.js (CLI) and Obsidian (plugin)
-- **reMarkable v6 .rm format** is parsed from binary with zero dependencies — see `rm-parser.ts`
+- **reMarkable v6 .rm format** is decoded into a lossless intermediary model with zero dependencies — see `src/remarkable/`. The renderer-facing projection is kept separate so future Markdown import/export can share the model without depending on PDF rendering.
 - **Coordinate mapping** converts .rm canvas coordinates (1404x1872, centered X) to PDF points (514pt wide)
 - **CRDT text** is decoded with topological sorting for correct character ordering
 - Runtime dependency: `pdf-lib` (PDF creation), bundled into the plugin; reMarkable archives are read directly without a ZIP library
