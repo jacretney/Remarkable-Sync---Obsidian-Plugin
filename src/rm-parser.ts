@@ -16,36 +16,20 @@
 import { BinaryReader } from "./remarkable/binary-reader";
 import { crdtKey, readCrdtId } from "./remarkable/crdt";
 import { decodeRemarkablePage } from "./remarkable/decode-page";
-import {
-	TAG_BYTE4,
-	TAG_ID,
-	TAG_LENGTH4,
-} from "./remarkable/format";
+import { TAG_BYTE4, TAG_ID, TAG_LENGTH4 } from "./remarkable/format";
 import type {
 	CrdtId,
+	CrdtTextFormat,
+	CrdtTextItem,
 	SceneTreeBlock,
 	Stroke,
 	TreeNodeBlock,
 } from "./remarkable/model";
+import { resolveRootTextBlock, type ResolvedRootText } from "./remarkable/resolve-text";
 import { readTag, skipTagValue } from "./remarkable/tagged-format";
 
 export { PenType } from "./remarkable/model";
 export type { Point, Stroke } from "./remarkable/model";
-
-// --- Text CRDT types ---
-
-interface CrdtTextItem {
-	itemId: CrdtId;
-	leftId: CrdtId;
-	rightId: CrdtId;
-	deletedLength: number;
-	value: string | number; // string for text content, number for inline format code
-}
-
-interface CrdtTextFormat {
-	charId: CrdtId;
-	formatCode: number;
-}
 
 // --- Data structures ---
 
@@ -140,8 +124,6 @@ function computeAnchorYOffset(tb: TextBlock, anchorCharOffset: number): number {
 
 	return yOffset;
 }
-
-// --- RootText parsing ---
 
 interface RootTextResult {
 	textBlock: TextBlock;
@@ -571,7 +553,7 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 	// Scene tree data
 	const sceneTreeEntries: SceneTreeBlock[] = [];
 	const treeNodeMap = new Map<string, TreeNodeBlock>();
-	let textResult: RootTextResult | null = null;
+	let textResult: ResolvedRootText | null = null;
 
 	// Interpret known blocks from the lossless block model. Unknown blocks stay
 	// available on the model for future round-trip encoding.
@@ -590,15 +572,8 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 				sceneTreeEntries.push(block);
 			} else if (block.kind === "tree-node" && block.decoded) {
 				treeNodeMap.set(crdtKey(block.nodeId), block);
-			} else if (block.kind === "root-text" && blockLen > 0) {
-				try {
-					const contentReader = new BinaryReader(
-						block.data.buffer as ArrayBuffer,
-						block.data.byteOffset,
-						block.data.byteLength
-					);
-					textResult = parseRootTextBlock(contentReader);
-				} catch { /* skip */ }
+			} else if (block.kind === "root-text" && block.decoded && blockLen > 0) {
+				textResult = resolveRootTextBlock(block);
 			}
 
 		} catch {
@@ -612,7 +587,13 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 		entryByTreeId.set(crdtKey(entry.treeId), entry);
 	}
 
-	const textBlock = textResult?.textBlock ?? null;
+	const textBlock: TextBlock | null = textResult ? {
+		text: textResult.text,
+		posX: textResult.posX,
+		posY: textResult.posY,
+		width: textResult.width,
+		paragraphStyles: textResult.paragraphStyles,
+	} : null;
 	const charPositions = textResult?.charPositions ?? null;
 
 	// Apply per-line offsets based on each line's parent group:
