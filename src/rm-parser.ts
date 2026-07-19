@@ -13,28 +13,21 @@
  * Tag format: varint where index = varint >> 4, type = varint & 0xF
  */
 
-// --- Constants ---
-
-const HEADER_LENGTH = 43; // "reMarkable .lines file, version=6" + padding
-
-const BLOCK_SCENE_TREE = 1;
-const BLOCK_TREE_NODE = 2;
-const BLOCK_LINE_ITEM = 5;
-const BLOCK_ROOT_TEXT = 7;
-
-// Tag types
-const TAG_BYTE1 = 0x1;
-const TAG_BYTE4 = 0x4;
-const TAG_BYTE8 = 0x8;
-const TAG_LENGTH4 = 0xC;
-const TAG_ID = 0xF;
-
-// Item types within value subblocks
-const ITEM_LINE = 3;
-
-// --- CrdtId type ---
-
-type CrdtId = [number, number];
+import { BinaryReader } from "./remarkable/binary-reader";
+import { decodeRemarkablePage } from "./remarkable/decode-page";
+import {
+	BLOCK_LINE_ITEM,
+	BLOCK_ROOT_TEXT,
+	BLOCK_SCENE_TREE,
+	BLOCK_TREE_NODE,
+	ITEM_LINE,
+	TAG_BYTE1,
+	TAG_BYTE4,
+	TAG_BYTE8,
+	TAG_ID,
+	TAG_LENGTH4,
+} from "./remarkable/format";
+import type { CrdtId } from "./remarkable/model";
 
 function readCrdtId(reader: BinaryReader): CrdtId {
 	const part1 = reader.readU8();
@@ -144,88 +137,6 @@ export interface Page {
 	textBlocks: TextBlock[];
 	width: number;
 	height: number;
-}
-
-// --- Binary reader ---
-
-class BinaryReader {
-	private view: DataView;
-	private pos: number;
-	private length: number;
-
-	constructor(buffer: ArrayBuffer, offset = 0, length?: number) {
-		this.view = new DataView(buffer, offset, length);
-		this.pos = 0;
-		this.length = length ?? buffer.byteLength - offset;
-	}
-
-	tell(): number { return this.pos; }
-	seek(pos: number): void { this.pos = pos; }
-	remaining(): number { return this.length - this.pos; }
-
-	readU8(): number {
-		if (this.pos >= this.length) throw new Error("EOF");
-		return this.view.getUint8(this.pos++);
-	}
-
-	readU16(): number {
-		if (this.pos + 2 > this.length) throw new Error("EOF");
-		const val = this.view.getUint16(this.pos, true);
-		this.pos += 2;
-		return val;
-	}
-
-	readU32(): number {
-		if (this.pos + 4 > this.length) throw new Error("EOF");
-		const val = this.view.getUint32(this.pos, true);
-		this.pos += 4;
-		return val;
-	}
-
-	readF32(): number {
-		if (this.pos + 4 > this.length) throw new Error("EOF");
-		const val = this.view.getFloat32(this.pos, true);
-		this.pos += 4;
-		return val;
-	}
-
-	readF64(): number {
-		if (this.pos + 8 > this.length) throw new Error("EOF");
-		const val = this.view.getFloat64(this.pos, true);
-		this.pos += 8;
-		return val;
-	}
-
-	readVarint(): number {
-		let result = 0;
-		let shift = 0;
-		while (true) {
-			if (this.pos >= this.length) throw new Error("EOF");
-			const b = this.view.getUint8(this.pos++);
-			result |= (b & 0x7f) << shift;
-			if ((b & 0x80) === 0) break;
-			shift += 7;
-		}
-		return result;
-	}
-
-	readBytes(n: number): Uint8Array {
-		if (this.pos + n > this.length) throw new Error("EOF");
-		const bytes = new Uint8Array(n);
-		for (let i = 0; i < n; i++) {
-			bytes[i] = this.view.getUint8(this.pos++);
-		}
-		return bytes;
-	}
-
-	skip(n: number): void {
-		this.pos += n;
-	}
-
-	slice(offset: number, length: number): BinaryReader {
-		const bufferOffset = this.view.byteOffset + offset;
-		return new BinaryReader(this.view.buffer, bufferOffset, length);
-	}
 }
 
 // --- Tag helpers ---
@@ -846,7 +757,7 @@ function resolveTextContent(
 // --- Main parser ---
 
 export function parseRmFile(data: ArrayBuffer, debug = false): Page {
-	const reader = new BinaryReader(data);
+	const model = decodeRemarkablePage(new Uint8Array(data));
 
 	// Collect line items with their parent group IDs
 	const lineItems: LineItemResult[] = [];
@@ -856,31 +767,19 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 	const treeNodeMap = new Map<string, TreeNodeData>();
 	let textResult: RootTextResult | null = null;
 
-	// Skip header (exactly 43 bytes)
-	if (reader.remaining() < HEADER_LENGTH + 8) {
-		throw new Error("File too small");
-	}
-	reader.skip(HEADER_LENGTH);
-
-	// Parse blocks
-	let blockCount = 0;
-	while (reader.remaining() >= 8) {
+	// Interpret known blocks from the lossless block model. Unknown blocks stay
+	// available on the model for future round-trip encoding.
+	for (const block of model.blocks) {
 		try {
-			const blockLen = reader.readU32();
-			const _reserved = reader.readU8();
-			const _minV = reader.readU8();
-			const curV = reader.readU8();
-			const blockType = reader.readU8();
-
-			const contentStart = reader.tell();
-			const contentEnd = contentStart + blockLen;
-
-			if (contentEnd > data.byteLength) {
-				break;
-			}
+			const blockLen = block.header.length;
+			const blockType = block.header.blockType;
+			const contentReader = new BinaryReader(
+				block.data.buffer as ArrayBuffer,
+				block.data.byteOffset,
+				block.data.byteLength
+			);
 
 			if (blockType === BLOCK_LINE_ITEM && blockLen > 0) {
-				const contentReader = reader.slice(contentStart, blockLen);
 				try {
 					const result = parseLineItemBlock(contentReader, debug);
 					if (result && result.stroke.points.length > 0) {
@@ -890,28 +789,23 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 					// Skip malformed line item
 				}
 			} else if (blockType === BLOCK_SCENE_TREE && blockLen > 0) {
-				const contentReader = reader.slice(contentStart, blockLen);
 				try {
 					const entry = parseSceneTreeBlock(contentReader);
 					if (entry) sceneTreeEntries.push(entry);
 				} catch { /* skip */ }
 			} else if (blockType === BLOCK_TREE_NODE && blockLen > 0) {
-				const contentReader = reader.slice(contentStart, blockLen);
 				try {
 					const node = parseTreeNodeBlock(contentReader);
 					if (node) treeNodeMap.set(crdtKey(node.nodeId), node);
 				} catch { /* skip */ }
 			} else if (blockType === BLOCK_ROOT_TEXT && blockLen > 0) {
-				const contentReader = reader.slice(contentStart, blockLen);
 				try {
 					textResult = parseRootTextBlock(contentReader);
 				} catch { /* skip */ }
 			}
 
-			reader.seek(contentEnd);
-			blockCount++;
 		} catch {
-			break;
+			// Preserve the existing parser's tolerance of malformed blocks.
 		}
 	}
 

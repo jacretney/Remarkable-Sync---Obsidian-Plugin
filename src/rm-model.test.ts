@@ -1,0 +1,111 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { decodeRemarkablePage } from "./remarkable/decode-page";
+import { HEADER_LENGTH } from "./remarkable/format";
+import { parseRmFile } from "./rm-parser";
+
+function concatenate(parts: Uint8Array[]): Uint8Array {
+	const length = parts.reduce((total, part) => total + part.byteLength, 0);
+	const result = new Uint8Array(length);
+	let offset = 0;
+	for (const part of parts) {
+		result.set(part, offset);
+		offset += part.byteLength;
+	}
+	return result;
+}
+
+function makeRmFile(blockType: number, payload: Uint8Array): Uint8Array {
+	const data = new Uint8Array(HEADER_LENGTH + 8 + payload.byteLength);
+	const header = new TextEncoder().encode("reMarkable .lines file, version=6");
+	data.set(header, 0);
+	const view = new DataView(data.buffer);
+	view.setUint32(HEADER_LENGTH, payload.byteLength, true);
+	data[HEADER_LENGTH + 4] = 0;
+	data[HEADER_LENGTH + 5] = 1;
+	data[HEADER_LENGTH + 6] = 1;
+	data[HEADER_LENGTH + 7] = blockType;
+	data.set(payload, HEADER_LENGTH + 8);
+	return data;
+}
+
+test("decoded block envelopes preserve every byte of a reference .rm file", () => {
+	const fixturePath = path.join(
+		"reference_sheets",
+		"Text",
+		"page_0_85400fd0-30ca-49d5-8867-e3cdbd85a037.rm"
+	);
+	const source = new Uint8Array(fs.readFileSync(fixturePath));
+	const model = decodeRemarkablePage(source);
+	const reconstructed = concatenate([
+		model.header,
+		...model.blocks.map((block) => block.raw),
+	]);
+
+	assert.equal(model.diagnostics.length, 0);
+	assert.ok(model.blocks.length > 0);
+	assert.deepEqual(reconstructed, source);
+});
+
+test("unknown blocks are retained with their header and payload", () => {
+	const source = makeRmFile(99, new Uint8Array([1, 2, 3]));
+	const model = decodeRemarkablePage(source);
+
+	assert.equal(model.blocks.length, 1);
+	assert.equal(model.blocks[0].kind, "unknown");
+	assert.equal(model.blocks[0].header.blockType, 99);
+	assert.deepEqual(model.blocks[0].data, new Uint8Array([1, 2, 3]));
+	assert.deepEqual(model.blocks[0].raw, source.slice(HEADER_LENGTH));
+});
+
+test("a truncated block is reported without exposing a partial block", () => {
+	const source = makeRmFile(99, new Uint8Array([1, 2, 3]));
+	const truncated = source.slice(0, source.length - 1);
+	const model = decodeRemarkablePage(truncated);
+
+	assert.equal(model.blocks.length, 0);
+	assert.equal(model.diagnostics.length, 1);
+	assert.equal(model.diagnostics[0].severity, "error");
+});
+
+test("trailing bytes are retained as a diagnostic without hiding valid blocks", () => {
+	const source = makeRmFile(99, new Uint8Array([1, 2, 3]));
+	const withTrailingBytes = concatenate([source, new Uint8Array([4, 5, 6])]);
+	const model = decodeRemarkablePage(withTrailingBytes);
+
+	assert.equal(model.blocks.length, 1);
+	assert.equal(model.diagnostics.length, 1);
+	assert.match(model.diagnostics[0].message, /3 trailing byte/);
+});
+
+test("the compatibility parser projects the text fixture without changing its render model", () => {
+	const fixturePath = path.join(
+		"reference_sheets",
+		"Text",
+		"page_0_85400fd0-30ca-49d5-8867-e3cdbd85a037.rm"
+	);
+	const source = fs.readFileSync(fixturePath);
+	const data = source.buffer.slice(
+		source.byteOffset,
+		source.byteOffset + source.byteLength
+	) as ArrayBuffer;
+	const page = parseRmFile(data);
+
+	assert.equal(page.width, 1404);
+	assert.equal(page.height, 1872);
+	assert.deepEqual(page.layers, []);
+	assert.equal(page.textBlocks.length, 1);
+	assert.equal(
+		page.textBlocks[0].text,
+		"Title\nSub Title\nText\nBulletpoints\nCheckbox\nNumbered point\n\nBold\nItalic"
+	);
+	assert.equal(page.textBlocks[0].posX, -576);
+	assert.equal(page.textBlocks[0].posY, 234);
+	assert.equal(page.textBlocks[0].width, 1152);
+	assert.deepEqual(
+		[...page.textBlocks[0].paragraphStyles].sort(([a], [b]) => a - b),
+		[[0, 2], [6, 3], [21, 4], [34, 6], [43, 10], [58, 1]]
+	);
+});
