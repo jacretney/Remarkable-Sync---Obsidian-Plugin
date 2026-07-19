@@ -8,8 +8,11 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { SyncManager, SyncState } from "./sync-manager";
 import type { DocumentMetadata, FileOps, RemarkableCloudClient } from "./cloud-client";
+import { documentToMarkdown } from "./remarkable/document-to-markdown";
 
 /** In-memory FileOps that records all writes (binary writes also logged by path). */
 function memoryFileOps(): {
@@ -400,4 +403,101 @@ test("an empty subfolder writes at the vault root without a leading slash", asyn
 	for (const key of files.keys()) {
 		assert.ok(!key.startsWith("/"), `path must not start with '/': ${key}`);
 	}
+});
+
+function localUploadFixture(remoteHash = "remote-hash") {
+	const { ops, files } = memoryFileOps();
+	const docId = "typed-doc";
+	const pageId = "page-one";
+	const notePath = "reMarkable/Typed note.md";
+	const markdown = documentToMarkdown({
+		id: docId,
+		title: "Typed note",
+		pages: [{
+			id: pageId,
+			elements: [{ type: "text", text: "Edited locally", style: "heading" }],
+		}],
+	});
+	files.set(notePath, markdown);
+	const state = new SyncState();
+	state.syncedDocs[docId] = {
+		version: 3,
+		path: notePath,
+		hash: "old-local-hash",
+		syncedAt: "2026-01-01T00:00:00Z",
+		entryHash: "remote-hash",
+		outputFormat: "markdown",
+		outputPreference: "markdown",
+	};
+	const enc = (value: string) => new TextEncoder().encode(value);
+	const archive = new Map<string, Uint8Array>([
+		[`${docId}.metadata`, enc(JSON.stringify({ visibleName: "Typed note", type: "DocumentType" }))],
+		[`${docId}.content`, enc(JSON.stringify({ pages: [pageId] }))],
+		[
+			`${docId}/${pageId}.rm`,
+			new Uint8Array(fs.readFileSync(path.join(
+				"reference_sheets",
+				"Text",
+				"page_0_85400fd0-30ca-49d5-8867-e3cdbd85a037.rm"
+			))),
+		],
+	]);
+	let uploadCount = 0;
+	const client = {
+		isAuthenticated: true,
+		listDocuments: async () => [doc(docId, "Typed note", 3, remoteHash)],
+		downloadDocument: async () => archive,
+		uploadDocument: async (_id: string, _files: Map<string, Uint8Array>, expected: string) => {
+			uploadCount++;
+			assert.equal(expected, "remote-hash");
+			return {
+				oldEntryHash: "remote-hash",
+				newEntryHash: "uploaded-hash",
+				newRootHash: "new-root",
+				changedFiles: [`${docId}/${pageId}.rm`],
+			};
+		},
+	} as unknown as RemarkableCloudClient;
+	return { ops, files, state, client, notePath, getUploadCount: () => uploadCount };
+}
+
+test("explicit local upload sends only a changed imported Markdown note", async () => {
+	const fixture = localUploadFixture();
+	const manager = new SyncManager("", "reMarkable", fixture.ops, fixture.state);
+	const progress: string[] = [];
+
+	const results = await manager.uploadLocalMarkdownChanges(
+		fixture.client,
+		fixture.notePath,
+		{ onProgress: (message) => progress.push(message) }
+	);
+
+	assert.deepEqual(results.uploaded, [fixture.notePath]);
+	assert.deepEqual(results.errors, []);
+	assert.equal(fixture.getUploadCount(), 1);
+	assert.ok(progress.some((message) => message.startsWith("Uploading 1 changed page")));
+	assert.match(fixture.files.get("reMarkable/_reMarkable Sync Log.md") as string, /## Markdown upload/);
+	assert.match(fixture.files.get("reMarkable/_reMarkable Sync Log.md") as string, /\[OK\] Uploaded/);
+	assert.equal(fixture.state.syncedDocs["typed-doc"].entryHash, "uploaded-hash");
+	assert.deepEqual(
+		fixture.state.syncedDocs["typed-doc"].lastUpload && {
+			previousEntryHash: fixture.state.syncedDocs["typed-doc"].lastUpload!.previousEntryHash,
+			newEntryHash: fixture.state.syncedDocs["typed-doc"].lastUpload!.newEntryHash,
+		},
+		{ previousEntryHash: "remote-hash", newEntryHash: "uploaded-hash" }
+	);
+});
+
+test("explicit local upload blocks when the remote document also changed", async () => {
+	const fixture = localUploadFixture("newer-remote-hash");
+	const manager = new SyncManager("", "reMarkable", fixture.ops, fixture.state);
+
+	const results = await manager.uploadLocalMarkdownChanges(
+		fixture.client,
+		fixture.notePath
+	);
+
+	assert.equal(results.uploaded.length, 0);
+	assert.match(results.errors[0], /conflict/);
+	assert.equal(fixture.getUploadCount(), 0);
 });

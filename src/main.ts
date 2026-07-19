@@ -50,6 +50,12 @@ export default class RemarkableSyncPlugin extends Plugin {
 		});
 
 		this.addCommand({
+			id: "upload-active-markdown",
+			name: "Upload active Markdown edits to reMarkable",
+			callback: () => this.uploadActiveMarkdown(),
+		});
+
+		this.addCommand({
 			id: "check-status",
 			name: "Check sync status",
 			callback: () => this.refreshAuthStatus(),
@@ -87,11 +93,14 @@ export default class RemarkableSyncPlugin extends Plugin {
 
 	private getObsidianFetch(): FetchFn {
 		return async (url, options) => {
+			const body = typeof options?.body === "string"
+				? options.body
+				: options?.body;
 			const result = await requestUrl({
 				url,
 				method: options?.method ?? "GET",
 				headers: options?.headers,
-				body: options?.body,
+				body,
 				throw: false, // Don't throw on non-2xx — we handle status ourselves
 			});
 			return {
@@ -302,6 +311,90 @@ export default class RemarkableSyncPlugin extends Plugin {
 			this.isSyncing = false;
 			this.setRibbonSpinning(false);
 			this.updateStatusBar();
+		}
+	}
+
+	async uploadActiveMarkdown(): Promise<void> {
+		await this.writeDebugLog("Markdown upload command invoked");
+		if (this.isSyncing) {
+			await this.writeDebugLog("Markdown upload stopped: another sync is running");
+			new Notice("reMarkable sync is already running.");
+			return;
+		}
+
+		this.isSyncing = true;
+		this.setRibbonSpinning(true);
+		this.updateStatusBar("starting upload...");
+		try {
+			if (!this.settings.enableMarkdownUpload) {
+				await this.writeDebugLog("Markdown upload stopped: experimental uploads are disabled");
+				new Notice("Enable experimental Markdown uploads in reMarkable Sync settings first.");
+				return;
+			}
+			if (!this.settings.isAuthenticated) {
+				await this.writeDebugLog("Markdown upload stopped: not authenticated");
+				new Notice("Please authenticate with reMarkable first. Open plugin settings.");
+				return;
+			}
+			const activeFile = this.app.workspace.getActiveFile();
+			if (!activeFile || activeFile.extension !== "md") {
+				await this.writeDebugLog("Markdown upload stopped: active file is not Markdown");
+				new Notice("Open a Markdown note imported from reMarkable before uploading.");
+				return;
+			}
+
+			new Notice("reMarkable: Checking active Markdown note...");
+			const manager = await SyncManager.create(
+				"",
+				this.settings.subfolder,
+				this.getVaultFileOps()
+			);
+			const results = await manager.uploadLocalMarkdownChanges(
+				this.client,
+				activeFile.path,
+				{
+					writeLog: this.settings.writeSyncLog,
+					onProgress: (message) => {
+						this.updateStatusBar(message);
+						void this.writeDebugLog(message);
+					},
+				}
+			);
+			if (results.errors.length > 0) {
+				new Notice(`reMarkable upload blocked: ${results.errors[0]}`, 15000);
+			} else if (results.uploaded.length > 0) {
+				new Notice("reMarkable: Uploaded edits from the active note.");
+			} else {
+				new Notice("reMarkable: The active note has no supported text changes.");
+			}
+		} catch (error) {
+			await this.writeDebugLog(
+				`Markdown upload threw: ${(error as Error).stack ?? (error as Error).message}`
+			);
+			new Notice(`reMarkable upload failed: ${(error as Error).message}`, 15000);
+		} finally {
+			this.isSyncing = false;
+			this.setRibbonSpinning(false);
+			this.updateStatusBar();
+		}
+	}
+
+	/** Append a tail-friendly diagnostic log beside the plugin's data.json. */
+	private async writeDebugLog(message: string): Promise<void> {
+		try {
+			const logPath = normalizePath(
+				`${this.app.vault.configDir}/plugins/${this.manifest.id}/remarkable-sync.log`
+			);
+			const line = `[${new Date().toISOString()}] ${message.replace(/\n/g, "\\n")}\n`;
+			const adapter = this.app.vault.adapter;
+			const stat = await adapter.stat(logPath);
+			if (stat && stat.size > 1024 * 1024) {
+				await adapter.write(logPath, line);
+			} else {
+				await adapter.append(logPath, line);
+			}
+		} catch {
+			// Diagnostics must never interfere with plugin actions.
 		}
 	}
 

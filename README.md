@@ -19,6 +19,7 @@ If you find this plugin useful, please consider [supporting its development](htt
 - **Direct Cloud Sync** - connects to reMarkable Cloud API
 - **High-fidelity PDF rendering** - all 9 pen types with calibrated colors, widths, and opacity
 - **Editable typed text** - optionally prefer Markdown for typed-text notebooks, with automatic PDF fallback when handwriting or another unsupported document type would be lost
+- **Experimental Markdown upload** - explicitly upload supported edits from the active imported note, with stale-remote conflict protection
 - **Full color support** - 14 colors including shader and highlighter
 - **Text rendering** - paragraph styles (headings, bold, bullets, checkboxes, numbered lists)
 - **Layered drawing support** - preserves layer ordering
@@ -64,6 +65,7 @@ Ballpoint, Fineliner, Marker, Pencil, Mechanical Pencil, Calligraphy Pen, Paintb
 - Click the tablet icon in the Obsidian ribbon to sync
 - Or use the command palette: **reMarkable Sync: Sync now**
 - Documents are saved in your configured vault subfolder. PDF is the default; the experimental Markdown preference imports compatible typed-text notebooks as `.md` and keeps everything else as PDF.
+- Markdown uploads are disabled by default and never run during automatic sync. Enable them in settings, open an imported note, then run **Upload active Markdown edits to reMarkable** from the command palette. Page structure and document-title edits are currently rejected.
 - Enable auto-sync in settings for hands-free operation
 
 ## Configuration
