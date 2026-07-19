@@ -73,6 +73,17 @@ test("malformed known blocks remain available as raw data with a diagnostic", ()
 	assert.match(model.diagnostics[0].message, /Could not decode scene-tree block/);
 });
 
+test("malformed line-item blocks remain raw when their CRDT identity is missing", () => {
+	const source = makeRmFile(5, new Uint8Array([1, 2, 3]));
+	const model = decodeRemarkablePage(source);
+
+	assert.equal(model.blocks.length, 1);
+	assert.equal(model.blocks[0].kind, "line-item");
+	assert.equal(model.blocks[0].decoded, false);
+	assert.equal(model.diagnostics.length, 1);
+	assert.match(model.diagnostics[0].message, /line-item block/);
+});
+
 test("a truncated block is reported without exposing a partial block", () => {
 	const source = makeRmFile(99, new Uint8Array([1, 2, 3]));
 	const truncated = source.slice(0, source.length - 1);
@@ -165,4 +176,56 @@ test("scene blocks decode into typed models without changing stroke projection",
 		),
 		530
 	);
+});
+
+test("line-item blocks retain CRDT identity, deletions, and decoded stroke points", () => {
+	const layersPath = path.join(
+		"reference_sheets",
+		"Layers",
+		"page_0_cf069a38-f7ae-4ed4-932d-7f0649dc28c0.rm"
+	);
+	const layersModel = decodeRemarkablePage(
+		new Uint8Array(fs.readFileSync(layersPath))
+	);
+	const layerLines = layersModel.blocks.flatMap((block) =>
+		block.kind === "line-item" && block.decoded ? [block] : []
+	);
+
+	assert.equal(layerLines.length, 11);
+	assert.equal(layerLines.filter((block) => block.stroke !== null).length, 9);
+	assert.equal(layerLines.filter((block) => block.deletedLength > 0).length, 2);
+	assert.deepEqual(layerLines[0].itemId, [1, 15]);
+	assert.equal(layerLines[0].deletedLength, 1);
+	assert.equal(layerLines[0].stroke, null);
+
+	const checklistPath = path.join(
+		"reference_sheets",
+		"Checklist",
+		"page_0_3389feff-3891-4309-9bff-ec22c6ac399d.rm"
+	);
+	const checklistModel = decodeRemarkablePage(
+		new Uint8Array(fs.readFileSync(checklistPath))
+	);
+	const firstStroke = checklistModel.blocks.find(
+		(block) => block.kind === "line-item" && block.decoded && block.stroke
+	);
+
+	assert.ok(
+		firstStroke?.kind === "line-item" &&
+		firstStroke.decoded &&
+		firstStroke.stroke
+	);
+	assert.deepEqual(firstStroke.parentId, [0, 11]);
+	assert.deepEqual(firstStroke.itemId, [1, 15]);
+	assert.equal(firstStroke.stroke.penType, 15);
+	assert.equal(firstStroke.stroke.thicknessScale, 2);
+	assert.equal(firstStroke.stroke.points.length, 306);
+	assert.deepEqual(firstStroke.stroke.points[0], {
+		x: -573.7249755859375,
+		y: 253.83091735839844,
+		speed: 0,
+		width: 12,
+		direction: 0,
+		pressure: 3,
+	});
 });

@@ -2,6 +2,44 @@ import type { RemarkableBlockKind } from "./format";
 
 export type CrdtId = [number, number];
 
+export enum PenType {
+	BRUSH = 0,
+	PENCIL_1 = 1,
+	BALLPOINT_1 = 2,
+	MARKER_1 = 3,
+	FINELINER_1 = 4,
+	HIGHLIGHTER_1 = 5,
+	ERASER = 6,
+	MECHANICAL_PENCIL_1 = 7,
+	ERASER_AREA = 8,
+	PAINTBRUSH_2 = 12,
+	MECHANICAL_PENCIL_2 = 13,
+	PENCIL_2 = 14,
+	BALLPOINT_2 = 15,
+	MARKER_2 = 16,
+	FINELINER_2 = 17,
+	HIGHLIGHTER_2 = 18,
+	CALLIGRAPHY = 21,
+	SHADER = 23,
+}
+
+export interface Point {
+	x: number;
+	y: number;
+	speed: number;
+	direction: number;
+	width: number;
+	pressure: number;
+}
+
+export interface Stroke {
+	penType: number;
+	color: number;
+	colorArgb: number | null;
+	thicknessScale: number;
+	points: Point[];
+}
+
 export interface RemarkableBlockHeader {
 	length: number;
 	reserved: number;
@@ -44,10 +82,22 @@ export interface TreeNodeBlock extends RemarkableBlockBase {
 	anchorId: CrdtId | null;
 }
 
+export interface LineItemBlock extends RemarkableBlockBase {
+	kind: "line-item";
+	decoded: true;
+	parentId: CrdtId;
+	itemId: CrdtId | null;
+	leftId: CrdtId | null;
+	rightId: CrdtId | null;
+	deletedLength: number;
+	stroke: Stroke | null;
+}
+
 export type RemarkableBlock =
 	| RawRemarkableBlock
 	| SceneTreeBlock
-	| TreeNodeBlock;
+	| TreeNodeBlock
+	| LineItemBlock;
 
 export interface ParseDiagnostic {
 	severity: "warning" | "error";

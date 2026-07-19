@@ -17,14 +17,20 @@ import { BinaryReader } from "./remarkable/binary-reader";
 import { crdtKey, readCrdtId } from "./remarkable/crdt";
 import { decodeRemarkablePage } from "./remarkable/decode-page";
 import {
-	ITEM_LINE,
 	TAG_BYTE4,
-	TAG_BYTE8,
 	TAG_ID,
 	TAG_LENGTH4,
 } from "./remarkable/format";
-import type { CrdtId, SceneTreeBlock, TreeNodeBlock } from "./remarkable/model";
+import type {
+	CrdtId,
+	SceneTreeBlock,
+	Stroke,
+	TreeNodeBlock,
+} from "./remarkable/model";
 import { readTag, skipTagValue } from "./remarkable/tagged-format";
+
+export { PenType } from "./remarkable/model";
+export type { Point, Stroke } from "./remarkable/model";
 
 // --- Text CRDT types ---
 
@@ -41,47 +47,7 @@ interface CrdtTextFormat {
 	formatCode: number;
 }
 
-// --- Enums ---
-
-export enum PenType {
-	BRUSH = 0,
-	PENCIL_1 = 1,
-	BALLPOINT_1 = 2,
-	MARKER_1 = 3,
-	FINELINER_1 = 4,
-	HIGHLIGHTER_1 = 5,
-	ERASER = 6,
-	MECHANICAL_PENCIL_1 = 7,
-	ERASER_AREA = 8,
-	PAINTBRUSH_2 = 12,
-	MECHANICAL_PENCIL_2 = 13,
-	PENCIL_2 = 14,
-	BALLPOINT_2 = 15,
-	MARKER_2 = 16,
-	FINELINER_2 = 17,
-	HIGHLIGHTER_2 = 18,
-	CALLIGRAPHY = 21,
-	SHADER = 23,
-}
-
 // --- Data structures ---
-
-export interface Point {
-	x: number;
-	y: number;
-	speed: number;
-	direction: number;
-	width: number;
-	pressure: number;
-}
-
-export interface Stroke {
-	penType: number;
-	color: number;
-	colorArgb: number | null; // ARGB color from tag 8 (v2 color), used by highlighter/shader
-	thicknessScale: number;
-	points: Point[];
-}
 
 export interface TextSpan {
 	text: string;
@@ -600,7 +566,7 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 	const model = decodeRemarkablePage(new Uint8Array(data));
 
 	// Collect line items with their parent group IDs
-	const lineItems: LineItemResult[] = [];
+	const lineItems: { parentId: CrdtId; stroke: Stroke }[] = [];
 
 	// Scene tree data
 	const sceneTreeEntries: SceneTreeBlock[] = [];
@@ -612,27 +578,25 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 	for (const block of model.blocks) {
 		try {
 			const blockLen = block.header.length;
-			const contentReader = new BinaryReader(
-				block.data.buffer as ArrayBuffer,
-				block.data.byteOffset,
-				block.data.byteLength
-			);
 
-			if (block.kind === "line-item" && blockLen > 0) {
-				try {
-					const result = parseLineItemBlock(contentReader, debug);
-					if (result && result.stroke.points.length > 0) {
-						lineItems.push(result);
-					}
-				} catch {
-					// Skip malformed line item
-				}
+			if (
+				block.kind === "line-item" &&
+				block.decoded &&
+				block.stroke &&
+				block.stroke.points.length > 0
+			) {
+				lineItems.push({ parentId: block.parentId, stroke: block.stroke });
 			} else if (block.kind === "scene-tree" && block.decoded) {
 				sceneTreeEntries.push(block);
 			} else if (block.kind === "tree-node" && block.decoded) {
 				treeNodeMap.set(crdtKey(block.nodeId), block);
 			} else if (block.kind === "root-text" && blockLen > 0) {
 				try {
+					const contentReader = new BinaryReader(
+						block.data.buffer as ArrayBuffer,
+						block.data.byteOffset,
+						block.data.byteLength
+					);
 					textResult = parseRootTextBlock(contentReader);
 				} catch { /* skip */ }
 			}
@@ -703,110 +667,4 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 		width: 1404,
 		height: 1872,
 	};
-}
-
-// --- LineItem block parsing ---
-
-interface LineItemResult {
-	parentId: CrdtId;
-	stroke: Stroke;
-}
-
-function parseLineItemBlock(reader: BinaryReader, debug: boolean): LineItemResult | null {
-	let parentId: CrdtId = [0, 0];
-	let deletedLength = 0;
-
-	while (reader.remaining() > 0) {
-		const tag = readTag(reader);
-
-		if (tag.index === 1 && tag.type === TAG_ID) {
-			// parent_id: which tree node (group) this line belongs to
-			parentId = readCrdtId(reader);
-		} else if (tag.index >= 2 && tag.index <= 4 && tag.type === TAG_ID) {
-			// item_id, left_id, right_id — skip
-			reader.skip(1);
-			reader.readVarint();
-		} else if (tag.index === 5 && tag.type === TAG_BYTE4) {
-			deletedLength = reader.readU32();
-		} else if (tag.index === 6 && tag.type === TAG_LENGTH4) {
-			const subLen = reader.readU32();
-			if (deletedLength > 0) {
-				return null; // Deleted item
-			}
-			const subReader = reader.slice(reader.tell(), subLen);
-			const stroke = parseLineValue(subReader, debug);
-			if (stroke) return { parentId, stroke };
-			return null;
-		} else {
-			skipTagValue(reader, tag);
-		}
-	}
-
-	return null;
-}
-
-function parseLineValue(reader: BinaryReader, debug: boolean): Stroke | null {
-	// First byte: item_type (raw, not tagged)
-	const itemType = reader.readU8();
-	if (itemType !== ITEM_LINE) {
-		return null;
-	}
-
-	const stroke: Stroke = {
-		penType: 0,
-		color: 0,
-		colorArgb: null,
-		thicknessScale: 1.0,
-		points: [],
-	};
-
-	while (reader.remaining() > 0) {
-		const tag = readTag(reader);
-
-		if (tag.index === 1 && tag.type === TAG_BYTE4) {
-			stroke.penType = reader.readU32();
-		} else if (tag.index === 2 && tag.type === TAG_BYTE4) {
-			stroke.color = reader.readU32();
-		} else if (tag.index === 3 && tag.type === TAG_BYTE8) {
-			stroke.thicknessScale = reader.readF64();
-		} else if (tag.index === 4 && tag.type === TAG_BYTE4) {
-			reader.readU32(); // starting_length
-		} else if (tag.index === 5 && tag.type === TAG_LENGTH4) {
-			const pointsLen = reader.readU32();
-			const pointsReader = reader.slice(reader.tell(), pointsLen);
-			stroke.points = parsePointsV2(pointsReader);
-			reader.skip(pointsLen);
-		} else if (tag.index === 8 && tag.type === TAG_BYTE4) {
-			stroke.colorArgb = reader.readU32();
-		} else if (tag.type === TAG_ID) {
-			// timestamp or move_id — skip
-			reader.skip(1);
-			reader.readVarint();
-		} else {
-			skipTagValue(reader, tag);
-		}
-	}
-
-	return stroke;
-}
-
-// --- Point parsing ---
-
-function parsePointsV2(reader: BinaryReader): Point[] {
-	// v2 format: 14 bytes per point
-	// x(f32) + y(f32) + speed(u16) + width(u16) + direction(u8) + pressure(u8)
-	const points: Point[] = [];
-
-	while (reader.remaining() >= 14) {
-		points.push({
-			x: reader.readF32(),
-			y: reader.readF32(),
-			speed: reader.readU16(),
-			width: reader.readU16(),
-			direction: reader.readU8(),
-			pressure: reader.readU8(),
-		});
-	}
-
-	return points;
 }
