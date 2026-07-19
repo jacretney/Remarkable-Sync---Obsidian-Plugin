@@ -58,6 +58,10 @@ test("semantic documents render as editable Markdown with stable page markers", 
 
 	assert.equal(
 		documentToMarkdown(document),
+		"---\n" +
+		"remarkable-id: \"doc-one\"\n" +
+		"remarkable-title: \"Test document\"\n" +
+		"---\n\n" +
 		"<!-- remarkable-page: page-one -->\n" +
 		"# Title\n" +
 		"**Important**\n" +

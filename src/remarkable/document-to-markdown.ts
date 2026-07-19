@@ -31,9 +31,16 @@ export function textParagraphToMarkdown(paragraph: TextParagraph): string {
 }
 
 export function documentToMarkdown(document: RemarkableDocumentModel): string {
-	return document.pages.map((page) => {
+	const frontmatter = [
+		"---",
+		`remarkable-id: ${JSON.stringify(document.id)}`,
+		`remarkable-title: ${JSON.stringify(document.title)}`,
+		"---",
+	].join("\n");
+	const pages = document.pages.map((page) => {
 		const marker = `<!-- ${PAGE_MARKER}: ${page.id} -->`;
 		const content = page.elements.map(textParagraphToMarkdown).join("\n");
 		return content ? `${marker}\n${content}` : marker;
-	}).join("\n\n").trimEnd() + "\n";
+	}).join("\n\n");
+	return pages ? `${frontmatter}\n\n${pages.trimEnd()}\n` : `${frontmatter}\n`;
 }
