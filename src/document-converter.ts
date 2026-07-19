@@ -150,6 +150,36 @@ export class DocumentConverter {
 		return documentToMarkdown(document);
 	}
 
+	async canConvertToMarkdown(): Promise<boolean> {
+		const content = await this.parse();
+		if (content.docType !== "notebook" || content.pages.length === 0) {
+			return false;
+		}
+
+		let hasTypedText = false;
+		for (const page of content.pages) {
+			if (!page.rmData) continue;
+			const model = decodeRemarkablePage(page.rmData);
+			if (model.diagnostics.some(({ severity }) => severity === "error")) {
+				return false;
+			}
+			const hasInk = model.blocks.some(
+				(block) => block.kind === "line-item" &&
+					block.decoded &&
+					block.stroke &&
+					block.stroke.points.length > 0
+			);
+			if (hasInk) return false;
+			if (toDocumentPage(model, page.pageId).elements.some(
+				(element) => element.text.trim().length > 0
+			)) {
+				hasTypedText = true;
+			}
+		}
+
+		return hasTypedText;
+	}
+
 	// --- Archive processing ---
 
 	private readMetadata(fileList: string[]): Record<string, any> {

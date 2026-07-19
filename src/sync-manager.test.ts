@@ -306,7 +306,7 @@ test("a successful sync persists the entry hash so the next run skips", async ()
 	assert.equal(second.synced.length, 0);
 });
 
-test("Markdown output writes editable text and removes the previous PDF", async () => {
+test("Markdown preference keeps PDF output when the document has no typed text", async () => {
 	const { ops, files } = memoryFileOps();
 	const manager = new SyncManager("/vault", "reMarkable", ops, new SyncState());
 	const client = successClient([doc("doc-1", "Notes", 1, "hash-1")]);
@@ -319,9 +319,13 @@ test("Markdown output writes editable text and removes the previous PDF", async 
 		outputFormat: "markdown",
 	});
 
-	assert.ok(files.has("/vault/reMarkable/Notes.md"));
-	assert.match(files.get("/vault/reMarkable/Notes.md")!, /remarkable-id: "doc-1"/);
-	assert.equal(files.has("/vault/reMarkable/Notes.pdf"), false);
+	assert.ok(files.has("/vault/reMarkable/Notes.pdf"));
+	assert.equal(files.has("/vault/reMarkable/Notes.md"), false);
+	const state = JSON.parse(
+		files.get("/vault/reMarkable/.remarkable-sync-state.json")!
+	);
+	assert.equal(state.synced_docs["doc-1"].outputFormat, "pdf");
+	assert.equal(state.synced_docs["doc-1"].outputPreference, "markdown");
 });
 
 test("a re-render that produces identical bytes skips the vault write", async () => {

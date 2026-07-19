@@ -13,7 +13,10 @@ import {
 	buildFolderTree,
 	isDocument,
 } from "./cloud-client";
-import { convertDocument, convertDocumentToMarkdown } from "./document-converter";
+import {
+	importDocument,
+	type DocumentOutputFormat,
+} from "./document-import-strategy";
 import { SYNC_LOG_FILENAME, SYNC_LOG_MAX_BYTES } from "./constants";
 
 // --- Sync state ---
@@ -28,6 +31,8 @@ export interface SyncedDocInfo {
 	entryHash?: string;
 	/** Output selected when this document was last written. */
 	outputFormat?: "pdf" | "markdown";
+	/** User preference that selected the output strategy. */
+	outputPreference?: DocumentOutputFormat;
 }
 
 export class SyncState {
@@ -65,11 +70,12 @@ export class SyncState {
 
 	needsSync(
 		doc: DocumentMetadata,
-		outputFormat: "pdf" | "markdown" = "pdf"
+		outputPreference: DocumentOutputFormat = "pdf"
 	): boolean {
 		const synced = this.syncedDocs[doc.id];
 		if (!synced) return true;
-		if ((synced.outputFormat ?? "pdf") !== outputFormat) return true;
+		const previousPreference = synced.outputPreference ?? synced.outputFormat ?? "pdf";
+		if (previousPreference !== outputPreference) return true;
 		// The entry hash is authoritative when present: it changes on any edit,
 		// while `version` is the sub-file count and misses in-place edits.
 		if (doc.entryHash) return synced.entryHash !== doc.entryHash;
@@ -110,7 +116,7 @@ export interface SyncOptions {
 	dryRun?: boolean;
 	subfolder?: string;
 	/** Output format for downloaded documents (default: PDF). */
-	outputFormat?: "pdf" | "markdown";
+	outputFormat?: DocumentOutputFormat;
 	onProgress?: ProgressCallback;
 	/** Write a human-readable log file into the sync folder (default: true). */
 	writeLog?: boolean;
@@ -314,27 +320,27 @@ export class SyncManager {
 		client: RemarkableCloudClient,
 		doc: DocumentMetadata,
 		docPath: string,
-		outputFormat: "pdf" | "markdown",
+		outputPreference: DocumentOutputFormat,
 		progress: ProgressCallback
 	): Promise<void> {
 		progress(`Downloading: ${docPath}...`);
 		const zipData = await client.downloadDocument(doc.id);
 
 		progress(`Converting: ${docPath}...`);
-		const data = outputFormat === "markdown"
-			? new TextEncoder().encode(await convertDocumentToMarkdown(doc.id, zipData))
-			: await convertDocument(doc.id, zipData);
+		const imported = await importDocument(doc.id, zipData, outputPreference);
+		if (outputPreference === "markdown" && imported.format === "pdf") {
+			progress(`Using PDF for ${docPath}: content cannot be represented safely as Markdown`);
+		}
 
 		// Sanitize path for Windows (backslash included: names must not create folders)
 		const safePath = docPath.replace(/[<>:"|?*\\]/g, "_");
-		const extension = outputFormat === "markdown" ? ".md" : ".pdf";
-		const outputPath = joinPath(this.outputDir, safePath + extension);
+		const outputPath = joinPath(this.outputDir, safePath + imported.extension);
 
 		// Ensure parent directory exists
 		const parentDir = outputPath.substring(0, outputPath.lastIndexOf("/"));
 		if (parentDir) await this.fileOps.mkdir(parentDir);
 
-		const hash = simpleHash(data);
+		const hash = simpleHash(imported.data);
 		const relativePath = this.toVaultRelative(outputPath);
 		const previous = this.state.syncedDocs[doc.id];
 
@@ -345,10 +351,13 @@ export class SyncManager {
 			previous?.path === relativePath &&
 			(await this.fileOps.exists(outputPath));
 		if (!unchanged) {
-			if (outputFormat === "markdown") {
-				await this.fileOps.writeFile(outputPath, new TextDecoder().decode(data));
+			if (imported.writeAsText) {
+				await this.fileOps.writeFile(
+					outputPath,
+					new TextDecoder().decode(imported.data)
+				);
 			} else {
-				await this.fileOps.writeBinaryFile(outputPath, data);
+				await this.fileOps.writeBinaryFile(outputPath, imported.data);
 			}
 		}
 
@@ -371,7 +380,8 @@ export class SyncManager {
 			hash,
 			syncedAt: new Date().toISOString(),
 			entryHash: doc.entryHash,
-			outputFormat,
+			outputFormat: imported.format,
+			outputPreference,
 		};
 		await this.state.save(this.stateFile, this.fileOps);
 	}

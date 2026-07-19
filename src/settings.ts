@@ -138,12 +138,12 @@ export class RemarkableSyncSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Document format")
 			.setDesc(
-				"PDF preserves handwriting and layout. Markdown (experimental) imports editable typed text; reMarkable changes currently replace the Markdown file."
+				"PDF always preserves handwriting and layout. Prefer Markdown imports typed-text notebooks as editable notes and automatically falls back to PDF when content would be lost. reMarkable changes currently replace imported Markdown."
 			)
 			.addDropdown((dropdown) =>
 				dropdown
 					.addOption("pdf", "PDF")
-					.addOption("markdown", "Markdown (experimental)")
+					.addOption("markdown", "Prefer Markdown (experimental)")
 					.setValue(this.plugin.settings.outputFormat)
 					.onChange(async (value) => {
 						this.plugin.settings.outputFormat = value as "pdf" | "markdown";
