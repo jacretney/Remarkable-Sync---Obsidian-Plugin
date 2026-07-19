@@ -4,6 +4,7 @@ import { SYNC_INTERVALS, AUTH_URL, DEFAULT_SUBFOLDER, SYNC_LOG_FILENAME } from "
 
 export interface RemarkableSyncSettings {
 	subfolder: string;
+	outputFormat: "pdf" | "markdown";
 	syncIntervalLabel: string;
 	folderFilter: string;
 	lastSyncTime: string;
@@ -13,6 +14,7 @@ export interface RemarkableSyncSettings {
 
 export const DEFAULT_SETTINGS: RemarkableSyncSettings = {
 	subfolder: DEFAULT_SUBFOLDER,
+	outputFormat: "pdf",
 	syncIntervalLabel: "Manual only",
 	folderFilter: "",
 	lastSyncTime: "",
@@ -129,6 +131,22 @@ export class RemarkableSyncSettingTab extends PluginSettingTab {
 					.setValue(this.plugin.settings.folderFilter)
 					.onChange(async (value) => {
 						this.plugin.settings.folderFilter = value;
+						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(containerEl)
+			.setName("Document format")
+			.setDesc(
+				"PDF always preserves handwriting and layout. Prefer Markdown imports typed-text notebooks as editable notes and automatically falls back to PDF when content would be lost. reMarkable changes currently replace imported Markdown."
+			)
+			.addDropdown((dropdown) =>
+				dropdown
+					.addOption("pdf", "PDF")
+					.addOption("markdown", "Prefer Markdown (experimental)")
+					.setValue(this.plugin.settings.outputFormat)
+					.onChange(async (value) => {
+						this.plugin.settings.outputFormat = value as "pdf" | "markdown";
 						await this.plugin.saveSettings();
 					})
 			);

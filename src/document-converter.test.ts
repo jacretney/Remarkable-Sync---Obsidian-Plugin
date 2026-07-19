@@ -12,8 +12,14 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { PDFDocument } from "pdf-lib";
-import { convertDocument, extendPageHeightForContent } from "./document-converter";
+import {
+	convertDocument,
+	convertDocumentToMarkdown,
+	extendPageHeightForContent,
+} from "./document-converter";
 import { computeTextBlocksBottomRawY } from "./pdf-renderer";
 import type { Page, Stroke, TextBlock } from "./rm-parser";
 
@@ -219,4 +225,33 @@ test("un-annotated multi-page PDF converts every page", async () => {
 		[595, 842],
 		[612, 792],
 	]);
+});
+
+test("typed notebook archives convert to Markdown in page order", async () => {
+	const docId = "typed-doc";
+	const pageId = "85400fd0-30ca-49d5-8867-e3cdbd85a037";
+	const enc = (value: string) => new TextEncoder().encode(value);
+	const files = new Map<string, Uint8Array>([
+		[`${docId}.metadata`, enc(JSON.stringify({ visibleName: "Typed notes" }))],
+		[`${docId}.content`, enc(JSON.stringify({ pages: [pageId, "empty-page"] }))],
+		[
+			`${docId}/${pageId}.rm`,
+			new Uint8Array(fs.readFileSync(path.join(
+				"reference_sheets",
+				"Text",
+				`page_0_${pageId}.rm`
+			))),
+		],
+	]);
+
+	const markdown = await convertDocumentToMarkdown(docId, files);
+
+	assert.match(markdown, /remarkable-id: "typed-doc"/);
+	assert.match(markdown, /remarkable-title: "Typed notes"/);
+	assert.match(markdown, new RegExp(`remarkable-page: ${pageId}`));
+	assert.match(markdown, /# Title\n\*\*Sub Title\*\*\nText/);
+	assert.ok(
+		markdown.indexOf(`remarkable-page: ${pageId}`) <
+		markdown.indexOf("remarkable-page: empty-page")
+	);
 });

@@ -1,6 +1,6 @@
 # reMarkable Sync for Obsidian
 
-Sync your reMarkable Paper Pro documents to your Obsidian vault as high-fidelity PDFs.
+Sync your reMarkable Paper Pro documents to your Obsidian vault as high-fidelity PDFs or editable Markdown notes.
 
 📦 Available on the [Obsidian Community Plugins directory](https://community.obsidian.md/plugins/remarkable-sync).
 
@@ -18,6 +18,7 @@ If you find this plugin useful, please consider [supporting its development](htt
 
 - **Direct Cloud Sync** - connects to reMarkable Cloud API
 - **High-fidelity PDF rendering** - all 9 pen types with calibrated colors, widths, and opacity
+- **Editable typed text** - optionally prefer Markdown for typed-text notebooks, with automatic PDF fallback when handwriting or another unsupported document type would be lost
 - **Full color support** - 14 colors including shader and highlighter
 - **Text rendering** - paragraph styles (headings, bold, bullets, checkboxes, numbered lists)
 - **Layered drawing support** - preserves layer ordering
@@ -62,7 +63,7 @@ Ballpoint, Fineliner, Marker, Pencil, Mechanical Pencil, Calligraphy Pen, Paintb
 
 - Click the tablet icon in the Obsidian ribbon to sync
 - Or use the command palette: **reMarkable Sync: Sync now**
-- Documents are saved as PDFs in your configured vault subfolder
+- Documents are saved in your configured vault subfolder. PDF is the default; the experimental Markdown preference imports compatible typed-text notebooks as `.md` and keeps everything else as PDF.
 - Enable auto-sync in settings for hands-free operation
 
 ## Configuration
@@ -84,6 +85,7 @@ src/                          # TypeScript source code
   remarkable/                 # Lossless model, binary decoders, and render projection
   pdf-renderer.ts             # PDF generation via pdf-lib
   document-converter.ts       # reMarkable archive → PDF pipeline (pdf-lib)
+  document-import-strategy.ts # Preferred format selection with safe PDF fallback
   sync-manager.ts             # Sync orchestration with incremental state tracking
   main.ts                     # Obsidian plugin entry point
   settings.ts                 # Settings tab UI

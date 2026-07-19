@@ -9,6 +9,9 @@
 
 import { PDFDocument } from "pdf-lib";
 import { decodeRemarkablePage } from "./remarkable/decode-page";
+import { documentToMarkdown } from "./remarkable/document-to-markdown";
+import type { RemarkableDocumentModel } from "./remarkable/document-model";
+import { toDocumentPage } from "./remarkable/to-document-page";
 import { toRenderPage, type Page } from "./remarkable/to-render-page";
 import {
 	renderPageToPdf,
@@ -131,6 +134,50 @@ export class DocumentConverter {
 			return renderPageToPdf(parsedPages[0], backgroundPdfs[0] ?? undefined);
 		}
 		return renderNotebookToPdf(parsedPages, backgroundPdfs);
+	}
+
+	async convertToMarkdown(): Promise<string> {
+		const content = await this.parse();
+		const document: RemarkableDocumentModel = {
+			id: content.docId,
+			title: content.name,
+			pages: content.pages.map((page) => {
+				if (!page.rmData) return { id: page.pageId, elements: [] };
+				const model = decodeRemarkablePage(page.rmData);
+				return toDocumentPage(model, page.pageId);
+			}),
+		};
+		return documentToMarkdown(document);
+	}
+
+	async canConvertToMarkdown(): Promise<boolean> {
+		const content = await this.parse();
+		if (content.docType !== "notebook" || content.pages.length === 0) {
+			return false;
+		}
+
+		let hasTypedText = false;
+		for (const page of content.pages) {
+			if (!page.rmData) continue;
+			const model = decodeRemarkablePage(page.rmData);
+			if (model.diagnostics.some(({ severity }) => severity === "error")) {
+				return false;
+			}
+			const hasInk = model.blocks.some(
+				(block) => block.kind === "line-item" &&
+					block.decoded &&
+					block.stroke &&
+					block.stroke.points.length > 0
+			);
+			if (hasInk) return false;
+			if (toDocumentPage(model, page.pageId).elements.some(
+				(element) => element.text.trim().length > 0
+			)) {
+				hasTypedText = true;
+			}
+		}
+
+		return hasTypedText;
 	}
 
 	// --- Archive processing ---
@@ -346,4 +393,12 @@ export async function convertDocument(
 ): Promise<Uint8Array> {
 	const converter = new DocumentConverter(docId, files);
 	return converter.convertToPdf();
+}
+
+export async function convertDocumentToMarkdown(
+	docId: string,
+	files: Map<string, Uint8Array>
+): Promise<string> {
+	const converter = new DocumentConverter(docId, files);
+	return converter.convertToMarkdown();
 }

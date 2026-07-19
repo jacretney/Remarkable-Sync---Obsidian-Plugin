@@ -13,7 +13,10 @@ import {
 	buildFolderTree,
 	isDocument,
 } from "./cloud-client";
-import { convertDocument } from "./document-converter";
+import {
+	importDocument,
+	type DocumentOutputFormat,
+} from "./document-import-strategy";
 import { SYNC_LOG_FILENAME, SYNC_LOG_MAX_BYTES } from "./constants";
 
 // --- Sync state ---
@@ -26,6 +29,10 @@ export interface SyncedDocInfo {
 	syncedAt: string;
 	/** Root-index entry hash; changes on any edit. Absent in state files from before entry-hash tracking. */
 	entryHash?: string;
+	/** Output selected when this document was last written. */
+	outputFormat?: "pdf" | "markdown";
+	/** User preference that selected the output strategy. */
+	outputPreference?: DocumentOutputFormat;
 }
 
 export class SyncState {
@@ -61,9 +68,14 @@ export class SyncState {
 		await fileOps.writeFile(stateFile, data);
 	}
 
-	needsSync(doc: DocumentMetadata): boolean {
+	needsSync(
+		doc: DocumentMetadata,
+		outputPreference: DocumentOutputFormat = "pdf"
+	): boolean {
 		const synced = this.syncedDocs[doc.id];
 		if (!synced) return true;
+		const previousPreference = synced.outputPreference ?? synced.outputFormat ?? "pdf";
+		if (previousPreference !== outputPreference) return true;
 		// The entry hash is authoritative when present: it changes on any edit,
 		// while `version` is the sub-file count and misses in-place edits.
 		if (doc.entryHash) return synced.entryHash !== doc.entryHash;
@@ -103,6 +115,8 @@ export interface SyncOptions {
 	force?: boolean;
 	dryRun?: boolean;
 	subfolder?: string;
+	/** Output format for downloaded documents (default: PDF). */
+	outputFormat?: DocumentOutputFormat;
 	onProgress?: ProgressCallback;
 	/** Write a human-readable log file into the sync folder (default: true). */
 	writeLog?: boolean;
@@ -158,6 +172,7 @@ export class SyncManager {
 			logPath: null,
 		};
 		const writeLog = opts.writeLog ?? true;
+		const outputFormat = opts.outputFormat ?? "pdf";
 		const logFileName = opts.logFileName ?? SYNC_LOG_FILENAME;
 
 		// Capture every progress line into the run log, then forward to the caller.
@@ -217,7 +232,7 @@ export class SyncManager {
 		for (const doc of filtered) {
 			const docPath = folderPaths.get(doc.id) ?? doc.name;
 
-			if (!opts.force && !this.state.needsSync(doc)) {
+			if (!opts.force && !this.state.needsSync(doc, outputFormat)) {
 				results.skipped.push(docPath);
 				continue;
 			}
@@ -229,7 +244,7 @@ export class SyncManager {
 			}
 
 			try {
-				await this.syncDocument(client, doc, docPath, progress);
+				await this.syncDocument(client, doc, docPath, outputFormat, progress);
 				results.synced.push(docPath);
 				progress(`[OK] Synced: ${docPath}`);
 			} catch (e) {
@@ -305,23 +320,27 @@ export class SyncManager {
 		client: RemarkableCloudClient,
 		doc: DocumentMetadata,
 		docPath: string,
+		outputPreference: DocumentOutputFormat,
 		progress: ProgressCallback
 	): Promise<void> {
 		progress(`Downloading: ${docPath}...`);
 		const zipData = await client.downloadDocument(doc.id);
 
 		progress(`Converting: ${docPath}...`);
-		const pdfData = await convertDocument(doc.id, zipData);
+		const imported = await importDocument(doc.id, zipData, outputPreference);
+		if (outputPreference === "markdown" && imported.format === "pdf") {
+			progress(`Using PDF for ${docPath}: content cannot be represented safely as Markdown`);
+		}
 
 		// Sanitize path for Windows (backslash included: names must not create folders)
 		const safePath = docPath.replace(/[<>:"|?*\\]/g, "_");
-		const outputPath = joinPath(this.outputDir, safePath + ".pdf");
+		const outputPath = joinPath(this.outputDir, safePath + imported.extension);
 
 		// Ensure parent directory exists
 		const parentDir = outputPath.substring(0, outputPath.lastIndexOf("/"));
 		if (parentDir) await this.fileOps.mkdir(parentDir);
 
-		const hash = simpleHash(pdfData);
+		const hash = simpleHash(imported.data);
 		const relativePath = this.toVaultRelative(outputPath);
 		const previous = this.state.syncedDocs[doc.id];
 
@@ -332,7 +351,14 @@ export class SyncManager {
 			previous?.path === relativePath &&
 			(await this.fileOps.exists(outputPath));
 		if (!unchanged) {
-			await this.fileOps.writeBinaryFile(outputPath, pdfData);
+			if (imported.writeAsText) {
+				await this.fileOps.writeFile(
+					outputPath,
+					new TextDecoder().decode(imported.data)
+				);
+			} else {
+				await this.fileOps.writeBinaryFile(outputPath, imported.data);
+			}
 		}
 
 		// A rename/move re-syncs to a new path; drop the stale PDF at the old one.
@@ -354,6 +380,8 @@ export class SyncManager {
 			hash,
 			syncedAt: new Date().toISOString(),
 			entryHash: doc.entryHash,
+			outputFormat: imported.format,
+			outputPreference,
 		};
 		await this.state.save(this.stateFile, this.fileOps);
 	}
