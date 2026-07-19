@@ -174,7 +174,7 @@ npx tsx re-render.ts                   # Re-render .rm files and compare output
 ### Architecture notes
 
 - **`FileOps` interface** abstracts file I/O so the same core code works in both Node.js (CLI) and Obsidian (plugin)
-- **reMarkable v6 .rm format** is decoded into a lossless intermediary model with zero dependencies — see `src/remarkable/`. The renderer-facing projection is kept separate so future Markdown import/export can share the model without depending on PDF rendering.
+- **reMarkable v6 .rm format** is decoded into a lossless intermediary model with zero dependencies — see `src/remarkable/`. Renderer and Markdown projections are separate, and generated Markdown can be parsed back into the semantic document model with diagnostics for unsupported constructs.
 - **Coordinate mapping** converts .rm canvas coordinates (1404x1872, centered X) to PDF points (514pt wide)
 - **CRDT text** is decoded with topological sorting for correct character ordering
 - Runtime dependency: `pdf-lib` (PDF creation), bundled into the plugin; reMarkable archives are read directly without a ZIP library
