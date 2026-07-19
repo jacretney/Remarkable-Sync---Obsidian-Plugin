@@ -134,6 +134,42 @@ test("the compatibility parser projects the text fixture without changing its re
 	);
 });
 
+test("root-text blocks retain their CRDT source records and formatting", () => {
+	const fixturePath = path.join(
+		"reference_sheets",
+		"Text",
+		"page_0_85400fd0-30ca-49d5-8867-e3cdbd85a037.rm"
+	);
+	const model = decodeRemarkablePage(
+		new Uint8Array(fs.readFileSync(fixturePath))
+	);
+	const textBlock = model.blocks.find(
+		(block) => block.kind === "root-text" && block.decoded
+	);
+
+	assert.ok(textBlock?.kind === "root-text" && textBlock.decoded);
+	assert.deepEqual(textBlock.blockId, [0, 0]);
+	assert.equal(textBlock.posX, -576);
+	assert.equal(textBlock.posY, 234);
+	assert.equal(textBlock.width, 1152);
+	assert.equal(textBlock.items.length, 17);
+	assert.deepEqual(textBlock.items[0], {
+		itemId: [1, 15],
+		leftId: [0, 0],
+		rightId: [0, 0],
+		deletedLength: 0,
+		value: "Title\n",
+	});
+	assert.deepEqual(textBlock.formats, [
+		{ charId: [1, 81], formatCode: 1 },
+		{ charId: [1, 53], formatCode: 6 },
+		{ charId: [1, 39], formatCode: 4 },
+		{ charId: [1, 20], formatCode: 3 },
+		{ charId: [1, 64], formatCode: 10 },
+		{ charId: [0, 0], formatCode: 2 },
+	]);
+});
+
 test("scene blocks decode into typed models without changing stroke projection", () => {
 	const fixturePath = path.join(
 		"reference_sheets",

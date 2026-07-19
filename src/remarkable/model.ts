@@ -93,11 +93,36 @@ export interface LineItemBlock extends RemarkableBlockBase {
 	stroke: Stroke | null;
 }
 
+export interface CrdtTextItem {
+	itemId: CrdtId;
+	leftId: CrdtId;
+	rightId: CrdtId;
+	deletedLength: number;
+	value: string | number;
+}
+
+export interface CrdtTextFormat {
+	charId: CrdtId;
+	formatCode: number;
+}
+
+export interface RootTextBlock extends RemarkableBlockBase {
+	kind: "root-text";
+	decoded: true;
+	blockId: CrdtId | null;
+	posX: number;
+	posY: number;
+	width: number;
+	items: CrdtTextItem[];
+	formats: CrdtTextFormat[];
+}
+
 export type RemarkableBlock =
 	| RawRemarkableBlock
 	| SceneTreeBlock
 	| TreeNodeBlock
-	| LineItemBlock;
+	| LineItemBlock
+	| RootTextBlock;
 
 export interface ParseDiagnostic {
 	severity: "warning" | "error";

@@ -1,5 +1,6 @@
 import { BinaryReader } from "./binary-reader";
 import { decodeLineItemBlock } from "./decode-line-item";
+import { decodeRootTextBlock } from "./decode-root-text";
 import { decodeSceneTreeBlock } from "./decode-scene-tree";
 import { decodeTreeNodeBlock } from "./decode-tree-node";
 import { HEADER_LENGTH, blockKind } from "./format";
@@ -22,6 +23,8 @@ function decodeKnownBlock(
 			decoded = decodeTreeNodeBlock(block);
 		} else if (block.kind === "line-item") {
 			decoded = decodeLineItemBlock(block);
+		} else if (block.kind === "root-text") {
+			decoded = decodeRootTextBlock(block);
 		} else {
 			return block;
 		}
