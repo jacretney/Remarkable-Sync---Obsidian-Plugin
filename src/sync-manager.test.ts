@@ -232,6 +232,19 @@ test("needsSync skips documents whose entry hash and file count are unchanged", 
 	assert.equal(state.needsSync(doc("doc-1", "Notes", 5, "same-hash")), false);
 });
 
+test("needsSync re-processes a document when its output format changes", () => {
+	const state = new SyncState();
+	state.syncedDocs["doc-1"] = {
+		...syncedInfo("same-hash"),
+		outputFormat: "pdf",
+	};
+
+	assert.equal(
+		state.needsSync(doc("doc-1", "Notes", 5, "same-hash"), "markdown"),
+		true
+	);
+});
+
 test("needsSync re-syncs when state predates entry-hash tracking", () => {
 	const state = new SyncState();
 	state.syncedDocs["doc-1"] = syncedInfo();
@@ -291,6 +304,24 @@ test("a successful sync persists the entry hash so the next run skips", async ()
 	const second = await reloaded.sync(client, { writeLog: false });
 	assert.equal(second.skipped.length, 1);
 	assert.equal(second.synced.length, 0);
+});
+
+test("Markdown output writes editable text and removes the previous PDF", async () => {
+	const { ops, files } = memoryFileOps();
+	const manager = new SyncManager("/vault", "reMarkable", ops, new SyncState());
+	const client = successClient([doc("doc-1", "Notes", 1, "hash-1")]);
+
+	await manager.sync(client, { writeLog: false });
+	assert.ok(files.has("/vault/reMarkable/Notes.pdf"));
+
+	await manager.sync(client, {
+		writeLog: false,
+		outputFormat: "markdown",
+	});
+
+	assert.ok(files.has("/vault/reMarkable/Notes.md"));
+	assert.match(files.get("/vault/reMarkable/Notes.md")!, /remarkable-id: "doc-1"/);
+	assert.equal(files.has("/vault/reMarkable/Notes.pdf"), false);
 });
 
 test("a re-render that produces identical bytes skips the vault write", async () => {
