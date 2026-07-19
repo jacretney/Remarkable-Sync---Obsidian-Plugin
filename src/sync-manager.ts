@@ -117,6 +117,17 @@ export interface LocalUploadResults {
 	uploaded: string[];
 	skipped: string[];
 	errors: string[];
+	log: string[];
+	startedAt: string;
+	finishedAt: string;
+	durationMs: number;
+	logPath: string | null;
+}
+
+export interface LocalUploadOptions {
+	onProgress?: ProgressCallback;
+	writeLog?: boolean;
+	logFileName?: string;
 }
 
 export type ProgressCallback = (message: string) => void;
@@ -329,6 +340,30 @@ export class SyncManager {
 			: logFilePath;
 	}
 
+	private async appendLogSection(section: string, fileName: string): Promise<string> {
+		const logFilePath = joinPath(this.outputDir, fileName);
+
+		let previous = "";
+		try {
+			previous = (await this.fileOps.readFile(logFilePath)) ?? "";
+		} catch {
+			previous = "";
+		}
+		previous = stripLogHeader(previous).trim();
+
+		let body = previous ? section + "\n\n" + previous : section;
+		if (body.length > SYNC_LOG_MAX_BYTES) {
+			body =
+				body.slice(0, SYNC_LOG_MAX_BYTES) +
+				"\n\n_…older log entries truncated…_\n";
+		}
+
+		if (this.outputDir) await this.fileOps.mkdir(this.outputDir);
+		await this.fileOps.writeFile(logFilePath, LOG_HEADER + body + "\n");
+
+		return this.toVaultRelative(logFilePath);
+	}
+
 	private async syncDocument(
 		client: RemarkableCloudClient,
 		doc: DocumentMetadata,
@@ -432,10 +467,49 @@ export class SyncManager {
 
 	async uploadLocalMarkdownChanges(
 		client: RemarkableCloudClient,
-		onlyPath?: string
+		onlyPath?: string,
+		opts: LocalUploadOptions = {}
 	): Promise<LocalUploadResults> {
-		const results: LocalUploadResults = { uploaded: [], skipped: [], errors: [] };
-		const documents = await client.listDocuments();
+		const startMs = Date.now();
+		const results: LocalUploadResults = {
+			uploaded: [],
+			skipped: [],
+			errors: [],
+			log: [],
+			startedAt: new Date().toISOString(),
+			finishedAt: "",
+			durationMs: 0,
+			logPath: null,
+		};
+		const userProgress = opts.onProgress ?? (() => {});
+		const progress = (message: string) => {
+			results.log.push(`[${new Date().toISOString()}] ${message}`);
+			userProgress(message);
+		};
+		const finalize = async () => {
+			results.finishedAt = new Date().toISOString();
+			results.durationMs = Date.now() - startMs;
+			if (opts.writeLog ?? true) {
+				try {
+					results.logPath = await this.appendLogSection(
+						formatUploadSection(results),
+						opts.logFileName ?? SYNC_LOG_FILENAME
+					);
+				} catch (error) {
+					userProgress(`(could not write upload log: ${(error as Error).message})`);
+				}
+			}
+		};
+
+		progress("Checking the reMarkable copy for changes...");
+		let documents: DocumentMetadata[];
+		try {
+			documents = await client.listDocuments();
+		} catch (error) {
+			progress(`[FAIL] Could not list documents: ${(error as Error).message}`);
+			await finalize();
+			throw error;
+		}
 		const remoteById = new Map(documents.map((document) => [document.id, document]));
 
 		for (const [docId, synced] of Object.entries(this.state.syncedDocs)) {
@@ -447,32 +521,39 @@ export class SyncManager {
 			const localHash = simpleHash(new TextEncoder().encode(markdown));
 			if (localHash === synced.hash) {
 				results.skipped.push(synced.path);
+				progress(`[SKIP] No local text changes: ${synced.path}`);
 				continue;
 			}
 
 			const remote = remoteById.get(docId);
 			if (!remote || remote.isTrashed) {
 				results.errors.push(`${synced.path}: remote document is unavailable`);
+				progress(`[FAIL] ${synced.path}: remote document is unavailable`);
 				continue;
 			}
 			if (!synced.entryHash || remote.entryHash !== synced.entryHash) {
 				results.errors.push(
 					`${synced.path}: conflict — the reMarkable document also changed; sync from reMarkable before uploading`
 				);
+				progress(`[FAIL] ${results.errors.at(-1)}`);
 				continue;
 			}
 
 			try {
+				progress(`Downloading current notebook: ${synced.path}...`);
 				const archive = await client.downloadDocument(docId);
+				progress(`Encoding Markdown edits: ${synced.path}...`);
 				const updated = await updateArchiveFromMarkdown(markdown, archive);
 				if (updated.changedPageIds.length === 0) {
 					synced.hash = localHash;
 					synced.syncedAt = new Date().toISOString();
 					await this.state.save(this.stateFile, this.fileOps);
 					results.skipped.push(synced.path);
+					progress(`[SKIP] No encoded text changes: ${synced.path}`);
 					continue;
 				}
 				const previousEntryHash = synced.entryHash;
+				progress(`Uploading ${updated.changedPageIds.length} changed page(s): ${synced.path}...`);
 				const upload = await client.uploadDocument(
 					docId,
 					updated.files,
@@ -489,11 +570,18 @@ export class SyncManager {
 				};
 				await this.state.save(this.stateFile, this.fileOps);
 				results.uploaded.push(synced.path);
+				progress(`[OK] Uploaded: ${synced.path}`);
 			} catch (error) {
 				results.errors.push(`${synced.path}: ${(error as Error).message}`);
+				progress(`[FAIL] ${results.errors.at(-1)}`);
 			}
 		}
 
+		progress(
+			`Upload finished — ${results.uploaded.length} uploaded, ` +
+				`${results.skipped.length} skipped, ${results.errors.length} errors`
+		);
+		await finalize();
 		return results;
 	}
 
@@ -567,6 +655,29 @@ function formatRunSection(results: SyncResults): string {
 	lines.push("");
 
 	return lines.join("\n");
+}
+
+function formatUploadSection(results: LocalUploadResults): string {
+	const seconds = (results.durationMs / 1000).toFixed(1);
+	const lines = [
+		`## Markdown upload ${results.startedAt}`,
+		"",
+		`- **Result:** ${results.uploaded.length} uploaded, ${results.skipped.length} skipped, ${results.errors.length} errors`,
+		`- **Duration:** ${seconds}s`,
+		"",
+	];
+	if (results.uploaded.length > 0) {
+		lines.push(`### Uploaded (${results.uploaded.length})`, "");
+		for (const path of results.uploaded) lines.push(`- \`${path}\``);
+		lines.push("");
+	}
+	if (results.errors.length > 0) {
+		lines.push(`### Errors (${results.errors.length})`, "");
+		for (const error of results.errors) lines.push(`- ${error}`);
+		lines.push("");
+	}
+	lines.push("### Activity", "", ...results.log.map((line) => `- ${line}`));
+	return lines.join("\n").trimEnd();
 }
 
 // --- Utilities ---

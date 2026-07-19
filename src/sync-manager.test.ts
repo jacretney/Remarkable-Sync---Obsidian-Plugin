@@ -464,15 +464,20 @@ function localUploadFixture(remoteHash = "remote-hash") {
 test("explicit local upload sends only a changed imported Markdown note", async () => {
 	const fixture = localUploadFixture();
 	const manager = new SyncManager("", "reMarkable", fixture.ops, fixture.state);
+	const progress: string[] = [];
 
 	const results = await manager.uploadLocalMarkdownChanges(
 		fixture.client,
-		fixture.notePath
+		fixture.notePath,
+		{ onProgress: (message) => progress.push(message) }
 	);
 
 	assert.deepEqual(results.uploaded, [fixture.notePath]);
 	assert.deepEqual(results.errors, []);
 	assert.equal(fixture.getUploadCount(), 1);
+	assert.ok(progress.some((message) => message.startsWith("Uploading 1 changed page")));
+	assert.match(fixture.files.get("reMarkable/_reMarkable Sync Log.md") as string, /## Markdown upload/);
+	assert.match(fixture.files.get("reMarkable/_reMarkable Sync Log.md") as string, /\[OK\] Uploaded/);
 	assert.equal(fixture.state.syncedDocs["typed-doc"].entryHash, "uploaded-hash");
 	assert.deepEqual(
 		fixture.state.syncedDocs["typed-doc"].lastUpload && {
