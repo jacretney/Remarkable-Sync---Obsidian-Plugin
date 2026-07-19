@@ -26,8 +26,14 @@ function paragraphSuffix(style: ParagraphStyle): string {
 export function textParagraphToMarkdown(paragraph: TextParagraph): string {
 	if (!paragraph.text) return "";
 	return paragraphPrefix(paragraph.style) +
-		paragraph.text +
+		escapeMarkdownText(paragraph.text) +
 		paragraphSuffix(paragraph.style);
+}
+
+function escapeMarkdownText(text: string): string {
+	return text
+		.replace(/\\/g, "\\\\")
+		.replace(/([*_\[\]`<>])/g, "\\$1");
 }
 
 export function documentToMarkdown(document: RemarkableDocumentModel): string {
@@ -41,6 +47,6 @@ export function documentToMarkdown(document: RemarkableDocumentModel): string {
 		const marker = `<!-- ${PAGE_MARKER}: ${page.id} -->`;
 		const content = page.elements.map(textParagraphToMarkdown).join("\n");
 		return content ? `${marker}\n${content}` : marker;
-	}).join("\n\n");
+	}).join("\n");
 	return pages ? `${frontmatter}\n\n${pages.trimEnd()}\n` : `${frontmatter}\n`;
 }
