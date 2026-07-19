@@ -1,10 +1,46 @@
 import { BinaryReader } from "./binary-reader";
+import { decodeSceneTreeBlock } from "./decode-scene-tree";
+import { decodeTreeNodeBlock } from "./decode-tree-node";
 import { HEADER_LENGTH, blockKind } from "./format";
 import type {
 	ParseDiagnostic,
 	RemarkableBlock,
 	RemarkablePageModel,
+	RawRemarkableBlock,
 } from "./model";
+
+function decodeKnownBlock(
+	block: RawRemarkableBlock,
+	diagnostics: ParseDiagnostic[]
+): RemarkableBlock {
+	try {
+		let decoded: RemarkableBlock | null = null;
+		if (block.kind === "scene-tree") {
+			decoded = decodeSceneTreeBlock(block);
+		} else if (block.kind === "tree-node") {
+			decoded = decodeTreeNodeBlock(block);
+		} else {
+			return block;
+		}
+
+		if (decoded) return decoded;
+		diagnostics.push({
+			severity: "warning",
+			message: `Known ${block.kind} block is missing required fields`,
+			blockIndex: block.index,
+			blockType: block.header.blockType,
+		});
+	} catch (error) {
+		diagnostics.push({
+			severity: "warning",
+			message: `Could not decode ${block.kind} block: ${(error as Error).message}`,
+			blockIndex: block.index,
+			blockType: block.header.blockType,
+		});
+	}
+
+	return block;
+}
 
 export function decodeRemarkablePage(data: Uint8Array): RemarkablePageModel {
 	if (data.byteLength < HEADER_LENGTH + 8) {
@@ -45,13 +81,15 @@ export function decodeRemarkablePage(data: Uint8Array): RemarkablePageModel {
 			}
 
 			const blockData = reader.readBytes(length);
-			blocks.push({
+			const rawBlock: RawRemarkableBlock = {
 				index: blockIndex,
 				kind: blockKind(blockType),
+				decoded: false,
 				header: { length, reserved, minVersion, currentVersion, blockType },
 				data: blockData,
 				raw: data.slice(blockStart, contentEnd),
-			});
+			};
+			blocks.push(decodeKnownBlock(rawBlock, diagnostics));
 		} catch (error) {
 			diagnostics.push({
 				severity: "error",

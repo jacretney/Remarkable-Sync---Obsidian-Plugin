@@ -14,45 +14,17 @@
  */
 
 import { BinaryReader } from "./remarkable/binary-reader";
+import { crdtKey, readCrdtId } from "./remarkable/crdt";
 import { decodeRemarkablePage } from "./remarkable/decode-page";
 import {
-	BLOCK_LINE_ITEM,
-	BLOCK_ROOT_TEXT,
-	BLOCK_SCENE_TREE,
-	BLOCK_TREE_NODE,
 	ITEM_LINE,
-	TAG_BYTE1,
 	TAG_BYTE4,
 	TAG_BYTE8,
 	TAG_ID,
 	TAG_LENGTH4,
 } from "./remarkable/format";
-import type { CrdtId } from "./remarkable/model";
-
-function readCrdtId(reader: BinaryReader): CrdtId {
-	const part1 = reader.readU8();
-	const part2 = reader.readVarint();
-	return [part1, part2];
-}
-
-function crdtKey(id: CrdtId): string {
-	return `${id[0]}:${id[1]}`;
-}
-
-// --- Scene tree types ---
-
-interface SceneTreeEntry {
-	treeId: CrdtId;
-	nodeId: CrdtId;
-	parentId: CrdtId;
-}
-
-interface TreeNodeData {
-	nodeId: CrdtId;
-	anchorOriginX: number | null;
-	anchorOriginY: number | null;
-	anchorId: CrdtId | null;
-}
+import type { CrdtId, SceneTreeBlock, TreeNodeBlock } from "./remarkable/model";
+import { readTag, skipTagValue } from "./remarkable/tagged-format";
 
 // --- Text CRDT types ---
 
@@ -139,142 +111,10 @@ export interface Page {
 	height: number;
 }
 
-// --- Tag helpers ---
-
-interface Tag {
-	index: number;
-	type: number;
-}
-
-function readTag(reader: BinaryReader): Tag {
-	const raw = reader.readVarint();
-	return { index: raw >> 4, type: raw & 0xF };
-}
-
-function skipTagValue(reader: BinaryReader, tag: Tag): void {
-	switch (tag.type) {
-		case TAG_BYTE1: reader.skip(1); break;
-		case TAG_BYTE4: reader.skip(4); break;
-		case TAG_BYTE8: reader.skip(8); break;
-		case TAG_LENGTH4: {
-			const len = reader.readU32();
-			reader.skip(len);
-			break;
-		}
-		case TAG_ID: {
-			reader.skip(1);
-			reader.readVarint();
-			break;
-		}
-		default:
-			reader.readVarint();
-	}
-}
-
-// --- Scene tree parsing ---
-
-function parseSceneTreeBlock(reader: BinaryReader): SceneTreeEntry | null {
-	let treeId: CrdtId | null = null;
-	let nodeId: CrdtId | null = null;
-	let parentId: CrdtId = [0, 0];
-
-	while (reader.remaining() > 0) {
-		const tag = readTag(reader);
-		if (tag.index === 1 && tag.type === TAG_ID) {
-			treeId = readCrdtId(reader);
-		} else if (tag.index === 2 && tag.type === TAG_ID) {
-			nodeId = readCrdtId(reader);
-		} else if (tag.index === 3 && tag.type === TAG_BYTE1) {
-			reader.skip(1);
-		} else if (tag.index === 4 && tag.type === TAG_LENGTH4) {
-			const len = reader.readU32();
-			const subReader = reader.slice(reader.tell(), len);
-			while (subReader.remaining() > 0) {
-				const stag = readTag(subReader);
-				if (stag.index === 1 && stag.type === TAG_ID) {
-					parentId = readCrdtId(subReader);
-				} else {
-					skipTagValue(subReader, stag);
-				}
-			}
-			reader.skip(len);
-		} else {
-			skipTagValue(reader, tag);
-		}
-	}
-
-	if (!treeId || !nodeId) return null;
-	return { treeId, nodeId, parentId };
-}
-
-function parseTreeNodeBlock(reader: BinaryReader): TreeNodeData | null {
-	let nodeId: CrdtId | null = null;
-	let anchorOriginX: number | null = null;
-	let anchorOriginY: number | null = null;
-	let anchorId: CrdtId | null = null;
-
-	while (reader.remaining() > 0) {
-		const tag = readTag(reader);
-		if (tag.index === 1 && tag.type === TAG_ID) {
-			nodeId = readCrdtId(reader);
-		} else if (tag.index === 7 && tag.type === TAG_LENGTH4) {
-			// LwwValue[CrdtId] for anchor_id — links group to a text character
-			const len = reader.readU32();
-			const subReader = reader.slice(reader.tell(), len);
-			while (subReader.remaining() > 0) {
-				const lwwTag = readTag(subReader);
-				if (lwwTag.index === 1 && lwwTag.type === TAG_ID) {
-					readCrdtId(subReader); // timestamp — skip
-				} else if (lwwTag.index === 2 && lwwTag.type === TAG_ID) {
-					anchorId = readCrdtId(subReader);
-				} else {
-					skipTagValue(subReader, lwwTag);
-				}
-			}
-			reader.skip(len);
-		} else if (tag.index === 10 && tag.type === TAG_LENGTH4) {
-			// LwwValue[float] for anchor_origin_x
-			const len = reader.readU32();
-			const subReader = reader.slice(reader.tell(), len);
-			while (subReader.remaining() > 0) {
-				const lwwTag = readTag(subReader);
-				if (lwwTag.index === 1 && lwwTag.type === TAG_ID) {
-					readCrdtId(subReader); // timestamp — skip
-				} else if (lwwTag.index === 2 && lwwTag.type === TAG_BYTE4) {
-					anchorOriginX = subReader.readF32();
-				} else {
-					skipTagValue(subReader, lwwTag);
-				}
-			}
-			reader.skip(len);
-		} else if (tag.index === 13 && tag.type === TAG_LENGTH4) {
-			// LwwValue[float] for anchor_origin_y (tag 13)
-			const len = reader.readU32();
-			const subReader = reader.slice(reader.tell(), len);
-			while (subReader.remaining() > 0) {
-				const lwwTag = readTag(subReader);
-				if (lwwTag.index === 1 && lwwTag.type === TAG_ID) {
-					readCrdtId(subReader);
-				} else if (lwwTag.index === 2 && lwwTag.type === TAG_BYTE4) {
-					anchorOriginY = subReader.readF32();
-				} else {
-					skipTagValue(subReader, lwwTag);
-				}
-			}
-			reader.skip(len);
-		} else {
-			skipTagValue(reader, tag);
-		}
-	}
-
-	if (!nodeId) return null;
-	return { nodeId, anchorOriginX, anchorOriginY, anchorId };
-}
-
 function computeOffsetForNode(
 	nodeTreeId: CrdtId,
-	entryByTreeId: Map<string, SceneTreeEntry>,
-	nodes: Map<string, TreeNodeData>
+	entryByTreeId: Map<string, SceneTreeBlock>,
+	nodes: Map<string, TreeNodeBlock>
 ): { x: number; y: number } {
 	// Walk from nodeTreeId up to root, accumulating anchor_origin_x and anchor_origin_y.
 	let xOffset = 0;
@@ -763,8 +603,8 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 	const lineItems: LineItemResult[] = [];
 
 	// Scene tree data
-	const sceneTreeEntries: SceneTreeEntry[] = [];
-	const treeNodeMap = new Map<string, TreeNodeData>();
+	const sceneTreeEntries: SceneTreeBlock[] = [];
+	const treeNodeMap = new Map<string, TreeNodeBlock>();
 	let textResult: RootTextResult | null = null;
 
 	// Interpret known blocks from the lossless block model. Unknown blocks stay
@@ -772,14 +612,13 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 	for (const block of model.blocks) {
 		try {
 			const blockLen = block.header.length;
-			const blockType = block.header.blockType;
 			const contentReader = new BinaryReader(
 				block.data.buffer as ArrayBuffer,
 				block.data.byteOffset,
 				block.data.byteLength
 			);
 
-			if (blockType === BLOCK_LINE_ITEM && blockLen > 0) {
+			if (block.kind === "line-item" && blockLen > 0) {
 				try {
 					const result = parseLineItemBlock(contentReader, debug);
 					if (result && result.stroke.points.length > 0) {
@@ -788,17 +627,11 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 				} catch {
 					// Skip malformed line item
 				}
-			} else if (blockType === BLOCK_SCENE_TREE && blockLen > 0) {
-				try {
-					const entry = parseSceneTreeBlock(contentReader);
-					if (entry) sceneTreeEntries.push(entry);
-				} catch { /* skip */ }
-			} else if (blockType === BLOCK_TREE_NODE && blockLen > 0) {
-				try {
-					const node = parseTreeNodeBlock(contentReader);
-					if (node) treeNodeMap.set(crdtKey(node.nodeId), node);
-				} catch { /* skip */ }
-			} else if (blockType === BLOCK_ROOT_TEXT && blockLen > 0) {
+			} else if (block.kind === "scene-tree" && block.decoded) {
+				sceneTreeEntries.push(block);
+			} else if (block.kind === "tree-node" && block.decoded) {
+				treeNodeMap.set(crdtKey(block.nodeId), block);
+			} else if (block.kind === "root-text" && blockLen > 0) {
 				try {
 					textResult = parseRootTextBlock(contentReader);
 				} catch { /* skip */ }
@@ -810,7 +643,7 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 	}
 
 	// Build tree_id → entry map for walking parent chain
-	const entryByTreeId = new Map<string, SceneTreeEntry>();
+	const entryByTreeId = new Map<string, SceneTreeBlock>();
 	for (const entry of sceneTreeEntries) {
 		entryByTreeId.set(crdtKey(entry.treeId), entry);
 	}

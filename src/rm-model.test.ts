@@ -55,9 +55,22 @@ test("unknown blocks are retained with their header and payload", () => {
 
 	assert.equal(model.blocks.length, 1);
 	assert.equal(model.blocks[0].kind, "unknown");
+	assert.equal(model.blocks[0].decoded, false);
 	assert.equal(model.blocks[0].header.blockType, 99);
 	assert.deepEqual(model.blocks[0].data, new Uint8Array([1, 2, 3]));
 	assert.deepEqual(model.blocks[0].raw, source.slice(HEADER_LENGTH));
+});
+
+test("malformed known blocks remain available as raw data with a diagnostic", () => {
+	const source = makeRmFile(1, new Uint8Array([1, 2, 3]));
+	const model = decodeRemarkablePage(source);
+
+	assert.equal(model.blocks.length, 1);
+	assert.equal(model.blocks[0].kind, "scene-tree");
+	assert.equal(model.blocks[0].decoded, false);
+	assert.deepEqual(model.blocks[0].raw, source.slice(HEADER_LENGTH));
+	assert.equal(model.diagnostics.length, 1);
+	assert.match(model.diagnostics[0].message, /Could not decode scene-tree block/);
 });
 
 test("a truncated block is reported without exposing a partial block", () => {
@@ -107,5 +120,49 @@ test("the compatibility parser projects the text fixture without changing its re
 	assert.deepEqual(
 		[...page.textBlocks[0].paragraphStyles].sort(([a], [b]) => a - b),
 		[[0, 2], [6, 3], [21, 4], [34, 6], [43, 10], [58, 1]]
+	);
+});
+
+test("scene blocks decode into typed models without changing stroke projection", () => {
+	const fixturePath = path.join(
+		"reference_sheets",
+		"Layers",
+		"page_0_cf069a38-f7ae-4ed4-932d-7f0649dc28c0.rm"
+	);
+	const source = fs.readFileSync(fixturePath);
+	const model = decodeRemarkablePage(new Uint8Array(source));
+	const sceneBlocks = model.blocks.flatMap((block) =>
+		block.kind === "scene-tree" && block.decoded ? [block] : []
+	);
+	const treeNodes = model.blocks.flatMap((block) =>
+		block.kind === "tree-node" && block.decoded ? [block] : []
+	);
+
+	assert.equal(model.diagnostics.length, 0);
+	assert.equal(sceneBlocks.length, 3);
+	assert.deepEqual(
+		sceneBlocks.map(({ treeId, nodeId, parentId }) => ({ treeId, nodeId, parentId })),
+		[
+			{ treeId: [0, 11], nodeId: [0, 0], parentId: [0, 1] },
+			{ treeId: [1, 20], nodeId: [0, 0], parentId: [0, 1] },
+			{ treeId: [1, 27], nodeId: [0, 0], parentId: [0, 1] },
+		]
+	);
+	assert.equal(treeNodes.length, 4);
+	assert.deepEqual(treeNodes[0].nodeId, [0, 1]);
+
+	const data = source.buffer.slice(
+		source.byteOffset,
+		source.byteOffset + source.byteLength
+	) as ArrayBuffer;
+	const page = parseRmFile(data);
+	assert.equal(page.layers.length, 1);
+	assert.equal(page.layers[0].strokes.length, 9);
+	assert.equal(
+		page.layers[0].strokes.reduce(
+			(total, stroke) => total + stroke.points.length,
+			0
+		),
+		530
 	);
 });
