@@ -87,11 +87,14 @@ export default class RemarkableSyncPlugin extends Plugin {
 
 	private getObsidianFetch(): FetchFn {
 		return async (url, options) => {
+			const body = typeof options?.body === "string"
+				? options.body
+				: options?.body;
 			const result = await requestUrl({
 				url,
 				method: options?.method ?? "GET",
 				headers: options?.headers,
-				body: options?.body,
+				body,
 				throw: false, // Don't throw on non-2xx — we handle status ourselves
 			});
 			return {

@@ -5,6 +5,15 @@
  * Uses the sync15 (v3) protocol. Pure TypeScript with fetch() — no Obsidian deps.
  */
 
+import {
+	crc32cBase64,
+	encodeDocumentIndex,
+	encodeRootIndex,
+	parseSyncV3Index,
+	sha256,
+	type SyncV3IndexEntry,
+} from "./sync-v3-index";
+
 // --- Constants ---
 
 export const AUTH_HOST = "https://webapp-prod.cloud.remarkable.engineering";
@@ -31,7 +40,7 @@ export interface FetchResponse {
 export type FetchFn = (url: string, options?: {
 	method?: string;
 	headers?: Record<string, string>;
-	body?: string;
+	body?: string | ArrayBuffer;
 }) => Promise<FetchResponse>;
 
 // Default: use native fetch
@@ -154,6 +163,20 @@ export function isFolder(doc: DocumentMetadata): boolean {
 
 export function isDocument(doc: DocumentMetadata): boolean {
 	return doc.docType === "DocumentType";
+}
+
+export class RemarkableCloudConflictError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "RemarkableCloudConflictError";
+	}
+}
+
+export interface UploadDocumentResult {
+	oldEntryHash: string;
+	newEntryHash: string;
+	newRootHash: string;
+	changedFiles: string[];
 }
 
 // --- Cloud client ---
@@ -279,6 +302,27 @@ export class RemarkableCloudClient {
 		return entries;
 	}
 
+	private async fetchRootSnapshot(): Promise<{
+		hash: string;
+		generation: number;
+		entries: SyncV3IndexEntry[];
+	}> {
+		const url = `${SYNC_HOST}/sync/v3/root`;
+		let response = await this.fetchFn(url, { headers: this.authHeaders() });
+		if (response.status === 401) {
+			await this.ensureAuthenticated(true);
+			response = await this.fetchFn(url, { headers: this.authHeaders() });
+		}
+		if (!response.ok) throw new Error(`Failed to fetch root: HTTP ${response.status}`);
+		const root = await response.json();
+		const indexData = await this.fetchFile(root.hash, ROOT_INDEX_FILENAME);
+		return {
+			hash: root.hash,
+			generation: Number(root.generation ?? 0),
+			entries: parseSyncV3Index(indexData).entries,
+		};
+	}
+
 	// Parse an index file returned by /sync/v3/files/{ref}.
 	// Schema v4 format:
 	//   line 1:    schema version (e.g. "4")
@@ -361,6 +405,128 @@ export class RemarkableCloudClient {
 
 		return files;
 	}
+
+	async uploadDocument(
+		docId: string,
+		files: Map<string, Uint8Array>,
+		expectedEntryHash: string
+	): Promise<UploadDocumentResult> {
+		await this.ensureAuthenticated();
+		const root = await this.fetchRootSnapshot();
+		const rootEntry = root.entries.find(({ name }) => name === docId);
+		if (!rootEntry) throw new Error(`Document not found: ${docId}`);
+		if (rootEntry.hash !== expectedEntryHash) {
+			throw new RemarkableCloudConflictError(
+				"The reMarkable document changed after it was downloaded. Sync from reMarkable before uploading local edits."
+			);
+		}
+
+		const oldIndexData = await this.fetchFile(
+			rootEntry.hash,
+			`${docId}.${DOC_SCHEMA_EXT}`
+		);
+		const oldEntries = parseSyncV3Index(oldIndexData).entries;
+		const changedFiles: string[] = [];
+		const newEntries: SyncV3IndexEntry[] = [];
+		for (const entry of oldEntries) {
+			const data = files.get(entry.name);
+			if (!data) throw new Error(`Updated archive is missing ${entry.name}`);
+			const hash = sha256(data);
+			newEntries.push({ ...entry, hash, size: data.byteLength });
+			if (hash !== entry.hash) {
+				await this.putBlob(hash, entry.name, data);
+				changedFiles.push(entry.name);
+			}
+		}
+
+		const documentIndex = encodeDocumentIndex(newEntries);
+		if (documentIndex.hash === rootEntry.hash) {
+			return {
+				oldEntryHash: rootEntry.hash,
+				newEntryHash: rootEntry.hash,
+				newRootHash: root.hash,
+				changedFiles: [],
+			};
+		}
+		await this.putBlob(
+			documentIndex.hash,
+			`${docId}.${DOC_SCHEMA_EXT}`,
+			documentIndex.data
+		);
+
+		const newRootEntries = root.entries.map((entry) => entry.name === docId ? {
+			...entry,
+			hash: documentIndex.hash,
+			version: newEntries.length,
+			size: newEntries.reduce((sum, child) => sum + child.size, 0),
+		} : entry);
+		const rootIndex = encodeRootIndex(newRootEntries);
+		await this.putBlob(
+			rootIndex.hash,
+			ROOT_INDEX_FILENAME,
+			rootIndex.data,
+			"text/plain; charset=UTF-8"
+		);
+		await this.putRoot(rootIndex.hash, root.generation);
+
+		this.docFileIndex.set(
+			docId,
+			newEntries.map(({ name, hash }) => [name, hash])
+		);
+		return {
+			oldEntryHash: rootEntry.hash,
+			newEntryHash: documentIndex.hash,
+			newRootHash: rootIndex.hash,
+			changedFiles,
+		};
+	}
+
+	private async putBlob(
+		hash: string,
+		filename: string,
+		data: Uint8Array,
+		contentType?: string
+	): Promise<void> {
+		const headers: Record<string, string> = {
+			...this.authHeaders(),
+			[RM_FILENAME_HEADER]: filename,
+			"X-Goog-Hash": `crc32c=${crc32cBase64(data)}`,
+		};
+		if (contentType) headers["Content-Type"] = contentType;
+		const response = await this.fetchFn(`${SYNC_HOST}/sync/v3/files/${hash}`, {
+			method: "PUT",
+			headers,
+			body: exactArrayBuffer(data),
+		});
+		if (!response.ok) {
+			throw new Error(`Failed to upload file ${filename}: HTTP ${response.status}`);
+		}
+	}
+
+	private async putRoot(hash: string, generation: number): Promise<void> {
+		const response = await this.fetchFn(`${SYNC_HOST}/sync/v3/root`, {
+			method: "PUT",
+			headers: {
+				...this.authHeaders(),
+				[RM_FILENAME_HEADER]: "roothash",
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({ hash, generation, broadcast: true }),
+		});
+		if (response.status === 409 || response.status === 412) {
+			throw new RemarkableCloudConflictError(
+				"The reMarkable cloud changed during upload. No root update was committed; sync again before retrying."
+			);
+		}
+		if (!response.ok) throw new Error(`Failed to update cloud root: HTTP ${response.status}`);
+	}
+}
+
+function exactArrayBuffer(data: Uint8Array): ArrayBuffer {
+	return data.buffer.slice(
+		data.byteOffset,
+		data.byteOffset + data.byteLength
+	) as ArrayBuffer;
 }
 
 // --- Folder tree ---
